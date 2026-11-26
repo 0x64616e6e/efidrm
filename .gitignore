@@ -15,3 +15,7 @@ test/efidrm-evtest
 test/card0fixture/machine
 test/card0fixture/x86
 test/card0fixture/i386
+kmod/machine
+kmod/x86
+kmod/i386
+test/modetest/modetest
