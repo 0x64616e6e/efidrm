@@ -40,7 +40,7 @@ the object (`struct efidrm_gem`) from its handle.
 ```c
 struct efidrm_gem {
 	uint32_t	 handle;
-	uint32_t	 refs;		/* handle + one per fb using it */
+	uint32_t	 refs;		/* handle + fb + PRIME/import references */
 	uint32_t	 width, height, bpp, pitch;
 	uint64_t	 size;		/* page-rounded */
 	void		*va;		/* contigmalloc */
@@ -50,9 +50,12 @@ struct efidrm_gem {
 ```
 
 `refs` starts at 1 (the handle). Each ADDFB takes a reference;
-RMFB drops it; DESTROY_DUMB drops the handle's reference. The buffer is
-freed when refs reach 0 — so a framebuffer stays valid after its
-creator's handle is destroyed, matching DRM semantics.
+RMFB/CLOSEFB drops it; DESTROY_DUMB drops the original handle's reference.
+PRIME export takes one reference for its passable fd; import takes another
+paired by GEM_CLOSE, even when it returns the same numeric handle. The
+buffer is freed when refs reach 0 — so a framebuffer stays valid after its
+creator's handle is destroyed, matching DRM semantics. These are native
+same-device PRIME references, not Linux dma-buf objects.
 
 ## Offset cookies and the mmap path
 

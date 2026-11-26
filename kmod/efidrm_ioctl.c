@@ -130,6 +130,8 @@ efidrm_ioctl_get_cap(struct efidrm_softc *sc, caddr_t data)
 		cap->value = 1;	/* events carry the CRTC object id */
 		break;
 	case DRM_CAP_PRIME:
+		cap->value = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;
+		break;
 	case DRM_CAP_ASYNC_PAGE_FLIP:
 	case DRM_CAP_CURSOR_WIDTH:
 	case DRM_CAP_CURSOR_HEIGHT:
@@ -179,6 +181,13 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 		return (efidrm_ioctl_version(data));
 	case DRM_IOCTL_GET_UNIQUE:
 		return (efidrm_ioctl_get_unique(data));
+	case DRM_IOCTL_GET_MAGIC:
+		((struct drm_auth *)data)->magic = 0;
+		return (0);
+	case DRM_IOCTL_AUTH_MAGIC:
+		return (0);	/* single-client authentication always succeeds */
+	case DRM_IOCTL_MODE_CREATE_LEASE:
+		return (EOPNOTSUPP);	/* wlroots falls back to plain reopen */
 	case DRM_IOCTL_GET_CAP:
 		return (efidrm_ioctl_get_cap(sc, data));
 	case DRM_IOCTL_SET_CLIENT_CAP:
@@ -202,13 +211,18 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	case DRM_IOCTL_MODE_RMFB:
 	case DRM_IOCTL_MODE_GETFB:
 	case DRM_IOCTL_MODE_SETCRTC:
+	case DRM_IOCTL_MODE_SETCURSOR:
+	case DRM_IOCTL_MODE_CLOSEFB:
 	case DRM_IOCTL_MODE_PAGE_FLIP:
 	case DRM_IOCTL_WAIT_VBLANK:
 		return (efidrm_kms_ioctl(sc, cmd, data));
 	case DRM_IOCTL_MODE_CREATE_DUMB:
 	case DRM_IOCTL_MODE_MAP_DUMB:
 	case DRM_IOCTL_MODE_DESTROY_DUMB:
-		return (efidrm_gem_ioctl(sc, cmd, data));
+	case DRM_IOCTL_GEM_CLOSE:
+	case DRM_IOCTL_PRIME_HANDLE_TO_FD:
+	case DRM_IOCTL_PRIME_FD_TO_HANDLE:
+		return (efidrm_gem_ioctl(sc, cmd, data, td));
 	default:
 		break;
 	}

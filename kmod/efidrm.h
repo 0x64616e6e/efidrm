@@ -49,7 +49,7 @@ struct efidrm_fb {
 /* A dumb buffer (docs/gem-design.md). */
 struct efidrm_gem {
 	uint32_t	 handle;
-	uint32_t	 refs;		/* handle + one per fb using it */
+	uint32_t	 refs;		/* handle + fb + PRIME/import references */
 	uint32_t	 width, height, bpp, pitch;
 	uint64_t	 size;		/* page-rounded */
 	void		*va;		/* contigmalloc: kernel address */
@@ -107,12 +107,14 @@ struct efidrm_softc {
 #define	EFIDRM_CRTC_ID		3
 #define	EFIDRM_PLANE_ID		4
 #define	EFIDRM_PROP_DPMS	1
+#define	EFIDRM_PROP_PLANE_TYPE	2
 
 int	efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	    struct thread *td);
 int	efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data);
 void	efidrm_kms_init(struct efidrm_softc *sc);
-int	efidrm_gem_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data);
+int	efidrm_gem_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data,
+	    struct thread *td);
 int	efidrm_gem_mmap(struct cdev *dev, vm_ooffset_t offset,
 	    vm_paddr_t *paddr, int prot, vm_memattr_t *memattr);
 void	efidrm_gem_unload(struct efidrm_softc *sc);

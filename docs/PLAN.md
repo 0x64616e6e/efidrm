@@ -12,12 +12,12 @@ fixes and docs.
 
 ## Where we are
 
-Step 3 of 5 done (2026-11-26): PAGE_FLIP, queued flip-complete events,
-read/poll/select and WAIT_VBLANK are verified on the lab host with amdgpu
-disabled. Failed-load cleanup and cross-client stale-event delivery are
-fixed; normal load/unload, pixel readback, 720 poll events and three
-modetest animation runs pass. Next is step 4: πWM with pixman. The vendor
-GPU driver must stay disabled throughout efidrm testing.
+Step 4 of 5 done (2026-11-26): πWM runs on efidrm with wlroots legacy
+KMS, pixman and dumb buffers. Native PRIME fds, plane-type discovery,
+allocator reopen, CLOSEFB and cursor hiding complete the startup contract.
+A ten-second live compositor session exited 0; step-0/1/2/3 regressions
+pass and the module unloads cleanly. Next is step 5: boot integration.
+amdgpu must stay disabled throughout efidrm testing.
 
 ## Steps
 
@@ -27,8 +27,8 @@ GPU driver must stay disabled throughout efidrm testing.
 | 1 | mode objects + GET* ioctls + DPMS property | **done** 2026-11-26 | `27b0a69` |
 | 2 | dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern | **done** 2026-11-26; host test unsafe, see incident | `92e54a9` |
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc` + event-lifetime fix commit |
-| 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | next | |
-| 5 | boot integration: splash hand-off, gettys off, greetd | | |
+| 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | step-4 commit |
+| 5 | boot integration: splash hand-off, gettys off, greetd | next | |
 
 ## Step 0 — done
 
@@ -181,3 +181,52 @@ synchronous, so no flip remains pending and EBUSY cannot arise. Semantics:
 normal load/unload and documentation are done. The card0-EBUSY refusal is
 explicitly untested; do not manufacture a collision by loading amdgpu.
 Proceed to πWM with `WLR_RENDERER=pixman` on the GPU-driver-less lab host.
+
+## Step 4 — done: πWM on efidrm
+
+**Scope.** Close the actual wlroots 0.20.2 startup contract rather than
+only the earlier static GET_CAP review: native PRIME export/import, plane
+type discovery, allocator reopen, and framebuffer/cursor cleanup.
+
+**Verified.**
+- `efidrm-test`: PRIME=3, empty-lease EOPNOTSUPP, second-open magic auth,
+  immutable PRIMARY plane via PLANE and ANY, and cursor-hide all PASS.
+- `efidrm-evtest` now performs HANDLE_TO_FD → FD_TO_HANDLE → ADDFB →
+  GEM_CLOSE before 240 flips and uses CLOSEFB during cleanup: PASS.
+- πWM (`WLR_BACKENDS=drm`, card0, pixman, seatd) reached legacy interface,
+  dumb allocator, connector/modeset, two pixman buffers and
+  `WAYLAND_DISPLAY=wayland-0`; `--startup 'sleep 10'
+  --exit-with-startup` exited **0**. Final log has no cursor/CLOSEFB error.
+- fbtest still PASS (0.46 ms average copy), modetest animation still
+  passes, seatd stopped and efidrm unloaded cleanly.
+
+**Found and fixed.**
+- The earlier "pixman needs no PRIME" conclusion was wrong. wlroots
+  requires IMPORT in `check_drm_features()` and its dumb allocator calls
+  HANDLE_TO_FD for every buffer. efidrm now has same-device, passable
+  FreeBSD file descriptors holding GEM refs; imports take a GEM_CLOSE-
+  paired reference. No Linux dma-buf/drm2/LinuxKPI code is involved.
+- **PRIME-test panic, 13:28:** `/var/crash/info.1` records a page fault.
+  The kgdb backtrace reaches `efidrm_gem_ioctl` → `fget` →
+  `cap_rights_contains_transient(little=NULL)`. FD_TO_HANDLE passed NULL
+  rights; FreeBSD 15.1 requires an initialized `cap_rights_t`. Fixed with
+  `cap_rights_init`; the same test then passed and πWM advanced.
+- Plane discovery needs an immutable `type=PRIMARY` property and accepts
+  `DRM_MODE_OBJECT_ANY`. Without it, wlroots stopped after "Found 1 DRM
+  planes" without a specific error.
+- Empty leases must return EOPNOTSUPP (not ENOTTY) to trigger wlroots'
+  plain-open allocator path; that path then needs GET_MAGIC/AUTH_MAGIC.
+  Single-client no-ops satisfy it.
+- πWM's shutdown uses CLOSEFB; libdrm only falls back to RMFB on EINVAL.
+  Implement CLOSEFB directly. SETCURSOR(handle=0) is a successful no-op;
+  visible hardware cursors remain unsupported. Its libdrm ioctl is _IOWR,
+  not _IOW — direction bits are part of the ABI too.
+- Failed πWM backend probes also exposed a separate **πWM** cleanup bug:
+  `prompt.c:292` dereferences `p=NULL` in `finish()` and segfaults. This
+  is not an efidrm fault and is not fixed here; successful startup avoids
+  that failure path.
+
+**Remaining before production boot.** Do not unload with cdev/PRIME fds
+open; explicit unload refusal is future hardening. The card0-collision
+refusal still lacks a safe fixture. VT/getty/greetd hand-off and restoring
+the desired boot-time greeter are step 5, not part of this smoke session.

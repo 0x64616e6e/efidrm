@@ -26,6 +26,7 @@
 struct buffer {
 	uint32_t handle, pitch, fb_id;
 	uint64_t size;
+	int prime_fd;
 };
 
 static struct {
@@ -40,7 +41,7 @@ buffer_create(int fd, uint16_t width, uint16_t height, uint32_t color,
     struct buffer *b)
 {
 	uint64_t cookie;
-	uint32_t *px;
+	uint32_t *px, imported;
 	void *map;
 	size_t i;
 
@@ -57,8 +58,16 @@ buffer_create(int fd, uint16_t width, uint16_t height, uint32_t color,
 	for (i = 0; i < b->size / sizeof(*px); i++)
 		px[i] = color;
 	munmap(map, b->size);
-	if (drmModeAddFB(fd, width, height, 24, 32, b->pitch, b->handle,
+	if (drmPrimeHandleToFD(fd, b->handle, DRM_CLOEXEC, &b->prime_fd) != 0 ||
+	    drmPrimeFDToHandle(fd, b->prime_fd, &imported) != 0 ||
+	    imported != b->handle) {
+		errno = EIO;
+		return (-1);
+	}
+	if (drmModeAddFB(fd, width, height, 24, 32, b->pitch, imported,
 	    &b->fb_id) != 0)
+		return (-1);
+	if (drmCloseBufferHandle(fd, imported) != 0)
 		return (-1);
 	return (0);
 }
@@ -164,8 +173,11 @@ main(int argc, char **argv)
 	ret = state.fail || state.flips != NFLIPS;
 
 out_conn:
-	drmModeRmFB(fd, b[1].fb_id);
-	drmModeRmFB(fd, b[0].fb_id);
+	if (drmModeCloseFB(fd, b[1].fb_id) != 0 ||
+	    drmModeCloseFB(fd, b[0].fb_id) != 0)
+		ret = 1;
+	close(b[0].prime_fd);
+	close(b[1].prime_fd);
 	drmModeDestroyDumbBuffer(fd, b[1].handle);
 	drmModeDestroyDumbBuffer(fd, b[0].handle);
 	drmModeFreeConnector(conn);

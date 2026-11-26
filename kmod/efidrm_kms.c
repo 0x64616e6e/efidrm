@@ -29,9 +29,9 @@
  * efidrm_kms.c — step 1: the mode objects and the read-only KMS ioctls.
  *
  * One connector, one encoder, one CRTC, one primary plane, one fixed
- * mode built from the EFI framebuffer's geometry.  The only property is
- * the connector's legacy DPMS; scanout, dumb buffers and page flips are
- * implemented below.
+ * mode built from the EFI framebuffer's geometry.  The connector has a
+ * mutable legacy DPMS property; the primary plane has an immutable type
+ * property.  Scanout, dumb buffers and page flips are implemented below.
  *
  * Array returns follow the DRM two-call convention: the caller sets the
  * count to its array's capacity and the kernel copies min(count, n)
@@ -63,6 +63,12 @@ static const struct drm_mode_property_enum efidrm_dpms_enums[] = {
 	{ DRM_MODE_DPMS_STANDBY, "Standby" },
 	{ DRM_MODE_DPMS_SUSPEND, "Suspend" },
 	{ DRM_MODE_DPMS_OFF,	 "Off" },
+};
+
+static const struct drm_mode_property_enum efidrm_plane_type_enums[] = {
+	{ DRM_PLANE_TYPE_OVERLAY,	"Overlay" },
+	{ DRM_PLANE_TYPE_PRIMARY,	"Primary" },
+	{ DRM_PLANE_TYPE_CURSOR,	"Cursor" },
 };
 
 /* Build the one fixed mode and its derived state from the EFI fb. */
@@ -278,25 +284,36 @@ static int
 efidrm_kms_getproperty(struct efidrm_softc *sc, caddr_t data)
 {
 	struct drm_mode_get_property *p = (struct drm_mode_get_property *)data;
-	uint32_t ncopy;
+	const struct drm_mode_property_enum *enums;
+	uint32_t ncopy, nenums;
 	int error;
 
-	if (p->prop_id != EFIDRM_PROP_DPMS)
+	switch (p->prop_id) {
+	case EFIDRM_PROP_DPMS:
+		p->flags = DRM_MODE_PROP_ENUM;
+		strlcpy(p->name, "DPMS", sizeof(p->name));
+		enums = efidrm_dpms_enums;
+		nenums = nitems(efidrm_dpms_enums);
+		break;
+	case EFIDRM_PROP_PLANE_TYPE:
+		p->flags = DRM_MODE_PROP_ENUM | DRM_MODE_PROP_IMMUTABLE;
+		strlcpy(p->name, "type", sizeof(p->name));
+		enums = efidrm_plane_type_enums;
+		nenums = nitems(efidrm_plane_type_enums);
+		break;
+	default:
 		return (ENOENT);
-
-	p->flags = DRM_MODE_PROP_ENUM;
-	strlcpy(p->name, "DPMS", sizeof(p->name));
+	}
 	p->count_values = 0;
 
-	ncopy = MIN(p->count_enum_blobs, nitems(efidrm_dpms_enums));
+	ncopy = MIN(p->count_enum_blobs, nenums);
 	if (ncopy != 0 && p->enum_blob_ptr != 0) {
-		error = copyout(efidrm_dpms_enums,
-		    (void *)(uintptr_t)p->enum_blob_ptr,
-		    ncopy * sizeof(efidrm_dpms_enums[0]));
+		error = copyout(enums, (void *)(uintptr_t)p->enum_blob_ptr,
+		    ncopy * sizeof(*enums));
 		if (error != 0)
 			return (error);
 	}
-	p->count_enum_blobs = nitems(efidrm_dpms_enums);
+	p->count_enum_blobs = nenums;
 	return (0);
 }
 
@@ -332,11 +349,31 @@ efidrm_kms_obj_getproperties(struct efidrm_softc *sc, caddr_t data)
 {
 	struct drm_mode_obj_get_properties *o =
 	    (struct drm_mode_obj_get_properties *)data;
-	uint32_t id;
+	uint32_t id, type;
 	uint64_t val;
 	int error;
 
-	switch (o->obj_type) {
+	type = o->obj_type;
+	if (type == DRM_MODE_OBJECT_ANY) {
+		switch (o->obj_id) {
+		case EFIDRM_CONNECTOR_ID:
+			type = DRM_MODE_OBJECT_CONNECTOR;
+			break;
+		case EFIDRM_ENCODER_ID:
+			type = DRM_MODE_OBJECT_ENCODER;
+			break;
+		case EFIDRM_CRTC_ID:
+			type = DRM_MODE_OBJECT_CRTC;
+			break;
+		case EFIDRM_PLANE_ID:
+			type = DRM_MODE_OBJECT_PLANE;
+			break;
+		default:
+			return (ENOENT);
+		}
+	}
+
+	switch (type) {
 	case DRM_MODE_OBJECT_CONNECTOR:
 		if (o->obj_id != EFIDRM_CONNECTOR_ID)
 			return (ENOENT);
@@ -357,7 +394,14 @@ efidrm_kms_obj_getproperties(struct efidrm_softc *sc, caddr_t data)
 	case DRM_MODE_OBJECT_PLANE:
 		if (o->obj_id != EFIDRM_PLANE_ID)
 			return (ENOENT);
-		o->count_props = 0;
+		id = EFIDRM_PROP_PLANE_TYPE;
+		if ((error = copy_u32s(o->props_ptr, &o->count_props, &id,
+		    1)) != 0)
+			return (error);
+		val = DRM_PLANE_TYPE_PRIMARY;
+		if ((error = copy_u64s(o->prop_values_ptr, &o->count_props,
+		    &val, 1)) != 0)
+			return (error);
 		return (0);
 	case DRM_MODE_OBJECT_ENCODER:
 		if (o->obj_id != EFIDRM_ENCODER_ID)
@@ -610,6 +654,18 @@ efidrm_kms_setcrtc(struct efidrm_softc *sc, caddr_t data)
 	return (0);
 }
 
+static int
+efidrm_kms_setcursor(struct efidrm_softc *sc, caddr_t data)
+{
+	struct drm_mode_cursor *c = (struct drm_mode_cursor *)data;
+
+	if (c->crtc_id != EFIDRM_CRTC_ID)
+		return (ENOENT);
+	if (c->handle == 0)
+		return (0);	/* hiding an already software cursor is a no-op */
+	return (EOPNOTSUPP);
+}
+
 /* ------------------------------------------------------------------ */
 /* Page flips and vblank (step 3; semantics: docs/flip-events.md)      */
 /* ------------------------------------------------------------------ */
@@ -729,6 +785,10 @@ efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data)
 		return (efidrm_kms_getfb(sc, data));
 	case DRM_IOCTL_MODE_SETCRTC:
 		return (efidrm_kms_setcrtc(sc, data));
+	case DRM_IOCTL_MODE_SETCURSOR:
+		return (efidrm_kms_setcursor(sc, data));
+	case DRM_IOCTL_MODE_CLOSEFB:
+		return (efidrm_kms_rmfb(sc, data));
 	case DRM_IOCTL_MODE_PAGE_FLIP:
 		return (efidrm_kms_page_flip(sc, data));
 	case DRM_IOCTL_WAIT_VBLANK:

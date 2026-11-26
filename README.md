@@ -6,13 +6,13 @@ UEFI machine with **no GPU vendor driver, no drm-kmod, no LinuxKPI, no
 linuxulator, and no drm2** (the in-base DRM core deprecated with
 `gone_in(16)`).
 
-Status: **step 3 verified** — dumb buffers, SETCRTC, PAGE_FLIP and event
-delivery work on the lab host with amdgpu disabled. Three consecutive
-240-flip poll tests passed, three uninstrumented modetest runs animated at
-roughly 2.0–2.3 kHz, pixel readback passed, and the module unloaded
-cleanly. See [docs/design.md](docs/design.md) for the design,
-[docs/gem-design.md](docs/gem-design.md) for the buffer/mmap design, and
-[docs/flip-events.md](docs/flip-events.md) for event semantics.
+Status: **step 4 verified** — πWM runs on efidrm with wlroots' legacy KMS
+interface, the pixman renderer, and the dumb allocator. A ten-second live
+session completed modeset, allocated two pixman buffers, opened
+`wayland-0`, and exited 0. Step 3 also passes consecutive event clients,
+modetest animation, pixel readback, and clean unload. See
+[docs/design.md](docs/design.md), [docs/gem-design.md](docs/gem-design.md),
+and [docs/flip-events.md](docs/flip-events.md). Boot integration is step 5.
 
 ## Development
 
@@ -74,6 +74,26 @@ modetest's `-v` test requires the `@XR24` format suffix and animates with
 immediate flip completion (there is no physical vblank to pace it).
 efidrm-fbtest reads pixels back through /dev/mem and measures copy time.
 
+## πWM on efidrm
+
+With efidrm loaded, amdgpu absent, and no other graphical session running:
+
+```sh
+doas service seatd onestart
+mkdir -p /tmp/piwm-efidrm-runtime && chmod 700 /tmp/piwm-efidrm-runtime
+env XDG_RUNTIME_DIR=/tmp/piwm-efidrm-runtime \
+    WLR_BACKENDS=drm WLR_DRM_DEVICES=/dev/dri/card0 \
+    WLR_RENDERER=pixman LIBSEAT_BACKEND=seatd \
+    ../piwm/build/src/piwm --debug --no-xwayland \
+    --startup 'sleep 10' --exit-with-startup
+doas service seatd onestop
+doas kldunload efidrm
+```
+
+The startup/exit options make the smoke run finish by itself. Remove them
+for an interactive lab session. Do not unload efidrm while a compositor or
+any PRIME fd is still open; open-client unload refusal is future hardening.
+
 ## Layout
 
 ```
@@ -83,7 +103,7 @@ kmod/efidrm_ioctl.c  ioctl dispatch (identity surface)
 kmod/efidrm_kms.c    mode objects, ADDFB*, SETCRTC, PAGE_FLIP, vblank
 kmod/efidrm_gem.c    dumb buffers, handle table, d_mmap
 kmod/efidrm_event.c  event queue, read, poll/select readiness
-test/efidrm-test.c   ~80-line libdrm smoke test
+test/efidrm-test.c   libdrm startup/ABI smoke test
 test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
 test/efidrm-evtest.c 240-flip poll/event ABI regression test
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)

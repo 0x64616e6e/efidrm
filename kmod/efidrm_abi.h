@@ -115,11 +115,28 @@ struct drm_set_client_cap {
 	uint64_t value;
 };
 
+struct drm_auth {
+	uint32_t magic;
+};
+
+struct drm_gem_close {
+	uint32_t handle;
+	uint32_t pad;
+};
+
+struct drm_prime_handle {
+	uint32_t handle;
+	uint32_t flags;
+	int32_t	 fd;
+};
+
 /* Capability ids for drm_get_cap (subset; unknown ids -> EINVAL). */
 #define	DRM_CAP_DUMB_BUFFER		0x1
 #define	DRM_CAP_DUMB_PREFERRED_DEPTH	0x3
 #define	DRM_CAP_DUMB_PREFER_SHADOW	0x4
 #define	DRM_CAP_PRIME			0x5
+#define	DRM_PRIME_CAP_IMPORT		0x1
+#define	DRM_PRIME_CAP_EXPORT		0x2
 #define	DRM_CAP_TIMESTAMP_MONOTONIC	0x6
 #define	DRM_CAP_ASYNC_PAGE_FLIP		0x7
 #define	DRM_CAP_CURSOR_WIDTH		0x8
@@ -348,6 +365,27 @@ struct drm_mode_fb_cmd2 {
 	uint64_t	 modifier[4];
 };
 
+struct drm_mode_cursor {
+	uint32_t	 flags;
+	uint32_t	 crtc_id;
+	int32_t		 x, y;
+	uint32_t	 width, height;
+	uint32_t	 handle;
+};
+
+struct drm_mode_closefb {
+	uint32_t	 fb_id;
+	uint32_t	 pad;
+};
+
+struct drm_mode_create_lease {
+	uint64_t	 object_ids;
+	uint32_t	 object_count;
+	uint32_t	 flags;
+	uint32_t	 lessee_id;
+	uint32_t	 fd;
+};
+
 struct drm_mode_crtc_page_flip {
 	uint32_t	 crtc_id;
 	uint32_t	 fb_id;
@@ -390,6 +428,10 @@ struct drm_mode_destroy_dumb {
 #define	DRM_MODE_OBJECT_PLANE		0xeeeeeeee
 #define	DRM_MODE_OBJECT_ANY		0
 
+#define	DRM_PLANE_TYPE_OVERLAY		0
+#define	DRM_PLANE_TYPE_PRIMARY		1
+#define	DRM_PLANE_TYPE_CURSOR		2
+
 /* drm_mode_get_connector.connection (enum drm_connector_status). */
 #define	DRM_MODE_CONNECTED		1
 #define	DRM_MODE_DISCONNECTED		2
@@ -404,6 +446,7 @@ struct drm_mode_destroy_dumb {
 #define	DRM_MODE_TYPE_DRIVER		(1<<6)
 
 /* Property flags. */
+#define	DRM_MODE_PROP_IMMUTABLE		(1<<2)
 #define	DRM_MODE_PROP_ENUM		(1<<3)
 #define	DRM_MODE_PROP_BLOB		(1<<4)
 #define	DRM_MODE_PROP_ATOMIC		0x80000000
@@ -439,9 +482,14 @@ struct drm_mode_destroy_dumb {
 #define	DRM_IOWR(nr,type)		_IOWR(DRM_IOCTL_BASE, nr, type)
 
 #define	DRM_IOCTL_VERSION		DRM_IOWR(0x00, struct drm_version)
+#define	DRM_IOCTL_GET_MAGIC		DRM_IOR(0x02, struct drm_auth)
+#define	DRM_IOCTL_AUTH_MAGIC		DRM_IOW(0x11, struct drm_auth)
 #define	DRM_IOCTL_GET_UNIQUE		DRM_IOWR(0x01, struct drm_unique)
 #define	DRM_IOCTL_GET_CAP		DRM_IOWR(0x0c, struct drm_get_cap)
 #define	DRM_IOCTL_SET_CLIENT_CAP	DRM_IOW(0x0d, struct drm_set_client_cap)
+#define	DRM_IOCTL_GEM_CLOSE		DRM_IOW(0x09, struct drm_gem_close)
+#define	DRM_IOCTL_PRIME_HANDLE_TO_FD	DRM_IOWR(0x2d, struct drm_prime_handle)
+#define	DRM_IOCTL_PRIME_FD_TO_HANDLE	DRM_IOWR(0x2e, struct drm_prime_handle)
 #define	DRM_IOCTL_SET_MASTER		DRM_IO(0x1e)
 #define	DRM_IOCTL_DROP_MASTER		DRM_IO(0x1f)
 #define	DRM_IOCTL_WAIT_VBLANK		DRM_IOWR(0x3a, union drm_wait_vblank)
@@ -449,6 +497,7 @@ struct drm_mode_destroy_dumb {
 #define	DRM_IOCTL_MODE_GETRESOURCES	DRM_IOWR(0xA0, struct drm_mode_card_res)
 #define	DRM_IOCTL_MODE_GETCRTC		DRM_IOWR(0xA1, struct drm_mode_crtc)
 #define	DRM_IOCTL_MODE_SETCRTC		DRM_IOWR(0xA2, struct drm_mode_crtc)
+#define	DRM_IOCTL_MODE_SETCURSOR	DRM_IOWR(0xA3, struct drm_mode_cursor)
 #define	DRM_IOCTL_MODE_GETENCODER	DRM_IOWR(0xA6, struct drm_mode_get_encoder)
 #define	DRM_IOCTL_MODE_GETCONNECTOR	DRM_IOWR(0xA7, struct drm_mode_get_connector)
 #define	DRM_IOCTL_MODE_GETPROPERTY	DRM_IOWR(0xAA, struct drm_mode_get_property)
@@ -465,6 +514,8 @@ struct drm_mode_destroy_dumb {
 #define	DRM_IOCTL_MODE_ADDFB2		DRM_IOWR(0xB8, struct drm_mode_fb_cmd2)
 #define	DRM_IOCTL_MODE_OBJ_GETPROPERTIES DRM_IOWR(0xB9, struct drm_mode_obj_get_properties)
 #define	DRM_IOCTL_MODE_OBJ_SETPROPERTY	DRM_IOWR(0xBA, struct drm_mode_obj_set_property)
+#define	DRM_IOCTL_MODE_CREATE_LEASE	DRM_IOWR(0xC6, struct drm_mode_create_lease)
+#define	DRM_IOCTL_MODE_CLOSEFB		DRM_IOWR(0xD0, struct drm_mode_closefb)
 
 /* ------------------------------------------------------------------ */
 /* Layout pins — measured against libdrm 2.4.134, amd64 (see note 1)   */
@@ -474,6 +525,9 @@ _Static_assert(sizeof(struct drm_version) == 64, "ABI drift: drm_version");
 _Static_assert(sizeof(struct drm_unique) == 16, "ABI drift: drm_unique");
 _Static_assert(sizeof(struct drm_get_cap) == 16, "ABI drift: drm_get_cap");
 _Static_assert(sizeof(struct drm_set_client_cap) == 16, "ABI drift");
+_Static_assert(sizeof(struct drm_auth) == 4, "ABI drift: auth");
+_Static_assert(sizeof(struct drm_gem_close) == 8, "ABI drift: gem_close");
+_Static_assert(sizeof(struct drm_prime_handle) == 12, "ABI drift: prime");
 _Static_assert(sizeof(union drm_wait_vblank) == 24, "ABI drift: wait_vblank");
 _Static_assert(sizeof(struct drm_event) == 8, "ABI drift: drm_event");
 _Static_assert(sizeof(struct drm_event_vblank) == 32, "ABI drift: event_vblank");
@@ -487,6 +541,9 @@ _Static_assert(sizeof(struct drm_mode_get_property) == 64, "ABI drift");
 _Static_assert(sizeof(struct drm_mode_connector_set_property) == 16, "ABI drift");
 _Static_assert(sizeof(struct drm_mode_fb_cmd) == 28, "ABI drift: fb_cmd");
 _Static_assert(sizeof(struct drm_mode_fb_cmd2) == 104, "ABI drift: fb_cmd2");
+_Static_assert(sizeof(struct drm_mode_cursor) == 28, "ABI drift: cursor");
+_Static_assert(sizeof(struct drm_mode_closefb) == 8, "ABI drift: closefb");
+_Static_assert(sizeof(struct drm_mode_create_lease) == 24, "ABI drift: lease");
 _Static_assert(sizeof(struct drm_mode_crtc_page_flip) == 24, "ABI drift");
 _Static_assert(sizeof(struct drm_mode_create_dumb) == 32, "ABI drift");
 _Static_assert(sizeof(struct drm_mode_map_dumb) == 16, "ABI drift");

@@ -20,6 +20,12 @@ core (`gone_in(16)` upstream).
 - **Shadow framebuffer.** Userspace renders into dumb buffers (cacheable
   RAM); the driver copies to the real firmware framebuffer (write-combined
   kernel mapping) on SETCRTC/PAGE_FLIP. Same shape as Linux's simpledrm.
+- **Native same-device PRIME references.** wlroots requires PRIME import at
+  DRM startup and its dumb allocator exports every buffer, even with
+  pixman. HANDLE_TO_FD returns a FreeBSD `DTYPE_DEV`/`DFLAG_PASSABLE` file
+  holding a GEM reference; FD_TO_HANDLE returns the existing handle with a
+  reference paired by GEM_CLOSE. This supports wlroots' buffer hand-off
+  without Linux dma-buf, drm2, or LinuxKPI. Other devices' fds are refused.
 - **Exclusive scanout ownership is a hard safety requirement.** The EFI
   framebuffer address can lie inside a GPU's VRAM BAR. Once a vendor DRM
   driver owns that GPU, the memory is live device state, not an inert
@@ -73,7 +79,7 @@ Capabilities reported by GET_CAP:
 | DUMB_BUFFER | 1 | dumb buffers exist |
 | DUMB_PREFERRED_DEPTH | 24 | XRGB8888 |
 | DUMB_PREFER_SHADOW | 1 | we are a shadow driver |
-| PRIME | 0 | no dmabuf; pixman needs none |
+| PRIME | 3 (IMPORT\|EXPORT) | required by wlroots startup + dumb allocator |
 | TIMESTAMP_MONOTONIC | 1 | required by wlroots (`drm.c:85`) |
 | CURSOR_WIDTH/HEIGHT | 0 | software cursor |
 | ADDFB2_MODIFIERS | 0 | no modifiers |
@@ -83,13 +89,20 @@ Capabilities reported by GET_CAP:
 Client caps: UNIVERSAL_PLANES accepted; ATOMIC refused (EOPNOTSUPP) —
 that refusal is what selects wlroots' legacy path.
 
-Ioctl surface: VERSION, GET_UNIQUE, GET_CAP, SET_CLIENT_CAP,
-SET_MASTER, DROP_MASTER, WAIT_VBLANK; GETRESOURCES, GETCONNECTOR,
-GETENCODER, GETCRTC, GETPLANERESOURCES, GETPLANE, SETCRTC, PAGE_FLIP,
-ADDFB, ADDFB2, RMFB, GETFB, GETPROPERTY, SETPROPERTY (DPMS only);
-CREATE_DUMB, MAP_DUMB, DESTROY_DUMB + fd mmap; read/poll for events.
+Properties: connector DPMS plus the plane's immutable enum `type=PRIMARY`.
+OBJ_GETPROPERTIES accepts the exact object type and DRM_MODE_OBJECT_ANY;
+wlroots uses both when discovering planes.
 
-Rejected (ENOTTY/EINVAL): ATOMIC, PRIME, leases, cursor, gamma
+Ioctl surface: VERSION, GET_UNIQUE, GET_CAP, SET_CLIENT_CAP,
+SET_MASTER, DROP_MASTER, GET_MAGIC/AUTH_MAGIC (single-client no-ops),
+WAIT_VBLANK; GETRESOURCES, GETCONNECTOR, GETENCODER, GETCRTC,
+GETPLANERESOURCES, GETPLANE, SETCRTC, PAGE_FLIP, ADDFB, ADDFB2, RMFB,
+CLOSEFB, GETFB, GETPROPERTY, SETPROPERTY (DPMS only), SETCURSOR (hide
+only); CREATE_DUMB, MAP_DUMB, DESTROY_DUMB, GEM_CLOSE, PRIME_HANDLE_TO_FD,
+PRIME_FD_TO_HANDLE + fd mmap; read/poll for events.
+
+Rejected (ENOTTY/EINVAL/EOPNOTSUPP): ATOMIC, leases (EOPNOTSUPP triggers
+wlroots' plain-reopen fallback), visible hardware cursors, gamma
 (`gamma_size=0`; modetest still probes SETGAMMA and tolerates ENOTTY),
 VRR (property absent), modifiers, SETPLANE, DIRTYFB.
 
@@ -112,6 +125,10 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
   live VRAM and caused two amdgpu resets. The load guard prevents the
   known collision but cannot prevent a later vendor-driver load; keeping
   amdgpu disabled and an eventual boot-time ownership policy are required.
+- Module lifetime: PRIME fds refer to GEM and the softc. Never unload with
+  a compositor or PRIME fd open; explicit open-client unload refusal is
+  still hardening debt. `fget` on FreeBSD 15.1 also requires a valid
+  cap_rights_t pointer (NULL caused the PRIME-test page-fault panic).
 - ABI exactness: struct drift changes ioctl numbers (size is encoded in
   the command). Pinned by _Static_asserts in efidrm_abi.h, measured
   against libdrm 2.4.134/amd64.
