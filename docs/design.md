@@ -37,9 +37,24 @@ core (`gone_in(16)` upstream).
   tests require a target with no GPU vendor driver; the lab host qualifies
   only while amdgpu remains disabled. The current guard is a development-
   time load check, not protection against a vendor driver loaded later.
-- **vt keeps the console.** efifb/vt owns splash, console and panic text
-  on the same memory; efidrm only writes when userspace flips. With
-  `boot_mute` and no gettys nothing fights; a panic still reveals itself.
+- **Initialize after devfs.** The module registers at `SI_SUB_DRIVERS`, not
+  `SI_SUB_KLD`: `make_dev_p()` requires devfs, which is initialized at the
+  later `SI_SUB_DEVFS` stage. The early order worked for late `kldload` but
+  panicked during loader-driven boot on the lab host. Device nodes are
+  `root:video 0660`; seatd's initial fd hand-off is not enough because
+  wlroots' dumb allocator reopens `/dev/dri/card0` directly as `_greetd`.
+- **vt keeps the recovery console; πWM takes the display.** efifb/vt owns
+  console and panic text on the same memory until userspace flips. The lab
+  boot keeps `boot_mute=NO` and gettys on ttyv1–ttyv7 for recovery, disables
+  only ttyv0, and uses greetd `vt = "none"` because its VT-switching code is
+  Linux-specific. There is no graphical boot splash yet; the graphical
+  experience begins when greetd starts πWM. Do not disable the recovery
+  gettys until the boot path has stabilized.
+- **Native boot/session selection.** `/boot/loader.conf` loads efidrm;
+  `/etc/rc.conf` starts seatd then greetd. The installed `piwm-session`
+  detects `hw.efidrm_fb_addr` and only then defaults to pixman and card0;
+  explicit environment settings still win, and other DRM sessions are
+  unaffected. No Linux service, Linuxulator module or LinuxKPI is involved.
 - **Immediate flip completion.** No vblank interrupt exists; flips
   complete in the ioctl path, events are queued (see
   [flip-events.md](flip-events.md)).
@@ -157,4 +172,4 @@ this file keeps the standing decisions).
 2. Dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern.
 3. PAGE_FLIP + events + poll → animation; measure flip latency.
 4. πWM: `WLR_RENDERER=pixman` under seatd → desktop.
-5. Boot integration: splash hand-off, gettys off, greetd.
+5. Boot integration: loader/devfs ordering, console hand-off, greetd.

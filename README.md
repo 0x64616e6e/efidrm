@@ -6,13 +6,13 @@ UEFI machine with **no GPU vendor driver, no drm-kmod, no LinuxKPI, no
 linuxulator, and no drm2** (the in-base DRM core deprecated with
 `gone_in(16)`).
 
-Status: **step 4 verified; step 5 in progress** — πWM runs on efidrm with wlroots' legacy KMS
-interface, the pixman renderer, and the dumb allocator. A ten-second live
-session completed modeset, allocated two pixman buffers, opened
-`wayland-0`, and exited 0. Step 3 also passes consecutive event clients,
-modetest animation, pixel readback, and clean unload. See
-[docs/design.md](docs/design.md), [docs/gem-design.md](docs/gem-design.md),
-and [docs/flip-events.md](docs/flip-events.md). Boot integration is step 5.
+Status: **step 5 verified on the lab host** — a clean boot loads efidrm,
+starts seatd and greetd, and reaches an authenticated πWM desktop through
+wlroots' legacy KMS interface, pixman, and the dumb allocator. amdgpu and
+Linuxulator stay unloaded. The event, animation, pixel-readback, unload,
+and card0-collision tests also pass. See [docs/design.md](docs/design.md),
+[docs/gem-design.md](docs/gem-design.md), and
+[docs/flip-events.md](docs/flip-events.md).
 
 ## Development
 
@@ -112,6 +112,39 @@ PRIME fds are open; after clients close, it proceeds normally. To exercise
 that guard, `./test/efidrm-evtest /dev/dri/card0 3` holds two PRIME fds for
 three seconds before completing its normal 240-flip test.
 
+## Lab boot into πWM
+
+`tools/lab-boot.sh` installs the built module and efidrm-aware
+`piwm-session`, enables efidrm/seatd/greetd, disables Linuxulator, reserves
+ttyv0 for the graphical session, and preserves ttyv1–ttyv7 as recovery
+consoles. It refuses to install if amdgpu is loaded or another driver owns
+card0. Configuration backups use the `.efidrm-backup` suffix.
+
+```sh
+make -C kmod
+doas tools/lab-boot.sh install
+# Inspect loader.conf, rc.conf, ttys and /usr/local/etc/greetd/config.toml.
+doas reboot
+```
+
+A successful boot shows the πWM greeter using pixman and card0. After sign-
+in, `piwm-session` starts the normal user desktop. Boot messages and the
+kernel vt console remain visible until πWM takes over; there is no graphical
+boot splash yet. Keep the recovery gettys enabled during bring-up.
+
+To restore every backed-up configuration and binary:
+
+```sh
+doas tools/lab-boot.sh rollback
+doas reboot
+```
+
+If the kernel cannot reach userspace on this ZFS lab host, the loader
+recovery is to unload the attempted modules, load only `kernel`,
+`opensolaris`, and `zfs`, and boot single-user. Disable `efidrm_load` or run
+the rollback script once the system is accessible, then reboot. Do not keep
+retrying a panicking loader configuration.
+
 ## Layout
 
 ```
@@ -126,6 +159,7 @@ test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
 test/efidrm-evtest.c 240-flip poll/event ABI regression test
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)
 test/card0fixture/   name-only kmod for the safe EBUSY/cleanup test
+tools/lab-boot.sh    lab boot installer and backup-based rollback
 docs/                PLAN.md (living plan), design.md, gem-design.md,
                      flip-events.md
 ```

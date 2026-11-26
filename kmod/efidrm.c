@@ -151,7 +151,7 @@ efidrm_load(void)
 	TUNABLE_INT_FETCH("hw.efidrm.allow_with_gpu", &allow_gpu);
 
 	error = make_dev_p(MAKEDEV_WAITOK | MAKEDEV_CHECKNAME, &sc->dev,
-	    &efidrm_cdevsw, 0, UID_ROOT, GID_WHEEL, 0660, "dri/card0");
+	    &efidrm_cdevsw, 0, UID_ROOT, GID_VIDEO, 0660, "dri/card0");
 	if (error == EEXIST && !allow_gpu) {
 		printf("efidrm: another DRM driver owns card0; the EFI "
 		    "framebuffer is live GPU memory there.  Refusing to load "
@@ -160,7 +160,7 @@ efidrm_load(void)
 	}
 	for (unit = 1; error == EEXIST && unit < 8; unit++)
 		error = make_dev_p(MAKEDEV_WAITOK | MAKEDEV_CHECKNAME,
-		    &sc->dev, &efidrm_cdevsw, 0, UID_ROOT, GID_WHEEL, 0660,
+		    &sc->dev, &efidrm_cdevsw, 0, UID_ROOT, GID_VIDEO, 0660,
 		    "dri/card%d", unit);
 	if (error != 0) {
 		printf("efidrm: make_dev failed: %d\n", error);
@@ -188,7 +188,7 @@ efidrm_load(void)
 	    "efidrm_fb_size", CTLFLAG_RD, &sc->fb.size, 0,
 	    "EFI framebuffer size in bytes");
 
-	printf("efidrm: /dev/%s ready (step 3: page flips + events)\n",
+	printf("efidrm: /dev/%s ready (native EFI KMS)\n",
 	    devtoname(sc->dev));
 	return (0);
 }
@@ -259,5 +259,5 @@ static moduledata_t efidrm_mod = {
 	NULL
 };
 
-DECLARE_MODULE(efidrm, efidrm_mod, SI_SUB_KLD, SI_ORDER_MIDDLE);
+DECLARE_MODULE(efidrm, efidrm_mod, SI_SUB_DRIVERS, SI_ORDER_MIDDLE);
 MODULE_VERSION(efidrm, 1);

@@ -12,11 +12,11 @@ fixes and docs.
 
 ## Where we are
 
-Step 4 of 5 done; step 5 in progress (2026-11-26). πWM runs on efidrm
-with wlroots legacy KMS, pixman and dumb buffers. Boot integration has
-started with verified cdev/PRIME-aware unload refusal and a safe card0-
-collision fixture; next is the actual boot hand-off. amdgpu must stay disabled
-throughout efidrm testing.
+Step 5 of 5 done on the lab host (2026-11-26). A clean boot loads efidrm,
+starts seatd and greetd, displays the πWM greeter with pixman, and reaches
+an authenticated πWM desktop on `/dev/dri/card0`. amdgpu and Linuxulator
+remain absent. Recovery gettys deliberately remain on ttyv1–ttyv7 during
+bring-up; only ttyv0 is reserved for the graphical session.
 
 ## Steps
 
@@ -25,9 +25,9 @@ throughout efidrm testing.
 | 0 | cdev + VERSION/GET_CAP/GET_UNIQUE + client caps | **done** 2026-11-26 | `eabd032`, `6abe47c` |
 | 1 | mode objects + GET* ioctls + DPMS property | **done** 2026-11-26 | `27b0a69` |
 | 2 | dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern | **done** 2026-11-26; host test unsafe, see incident | `92e54a9` |
-| 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc` + event-lifetime fix commit |
-| 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | step-4 commit |
-| 5 | boot integration: unload hardening, collision fixture, splash hand-off, gettys off, greetd | **in progress** | `2d3afd0` + collision-fixture commit |
+| 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc`, `ccf37a7` |
+| 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | `5af5404` |
+| 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
 
 ## Step 0 — done
 
@@ -229,7 +229,7 @@ type discovery, allocator reopen, and framebuffer/cursor cleanup.
 lacks a safe fixture. VT/getty/greetd hand-off and restoring the desired
 boot-time greeter are step 5, not part of this smoke session.
 
-## Step 5 — in progress: safe boot integration
+## Step 5 — done on the lab host: safe boot integration
 
 ### Unload hardening — done
 
@@ -266,3 +266,45 @@ This closes the previous failed-load recovery test debt.
 SETPLANE. They are deliberately unimplemented and logged once per module
 load; modetest tolerates the gamma failure, and these messages are not the
 πWM startup failures. Do not treat them as scanout errors.
+
+### Loader/getty/greetd hand-off — done
+
+`tools/lab-boot.sh install|rollback` now captures the lab configuration and
+its recovery path. The loader starts efidrm, rc starts seatd and greetd,
+greetd runs πWM as `_greetd` with `vt = "none"`, and successful PAM
+authentication starts `piwm-session` as the user. ttyv0 has no getty;
+ttyv1–ttyv7 intentionally retain gettys for recovery.
+
+**Boot panic found and fixed.** The first loader-driven boot panicked before
+a new crash dump could be saved. Source and SYSINIT inspection found that
+efidrm called `make_dev_p()` at `SI_SUB_KLD`, while devfs becomes ready only
+at the later `SI_SUB_DEVFS`; late kldload had hidden this invalid ordering.
+Registration moved to `SI_SUB_DRIVERS`. A staged reboot with greetd disabled
+then loaded efidrm successfully, created card0, passed the full smoke test,
+and retained working local gettys. The initial installer had mistakenly
+turned all ttyv entries off; it now disables only ttyv0 and explicitly
+restores ttyv1–ttyv7. `boot_mute=NO` keeps diagnostics visible during
+bring-up.
+
+**Greeter permission failure found and fixed.** The first runtime hand-off
+repeatedly exited because wlroots' allocator reopened card0 as `_greetd`
+and received EACCES. seatd's initial fd hand-off does not bypass permissions
+on that second open. The cdev is now `root:video 0660`, matching FreeBSD's
+native video-group convention; `_greetd` and `dann` are video members.
+
+**Verified clean boot and login, 15.1-RELEASE-p7:**
+- kldstat contains efidrm and no amdgpu, Linux, Linux64, or LinuxKPI module;
+  `/dev/dri/card0` is present as `root:video 0660`.
+- seatd and greetd start from rc; πWM reaches connector discovery, legacy
+  modeset, pixman rendering and `WAYLAND_DISPLAY=wayland-0`.
+- The user authenticated at the greeter; the resulting processes include
+  `dbus-run-session -- /usr/local/bin/piwm-session`, `piwm`, and `piwm-mcp`
+  as `dann`. This verifies a full desktop, not only a ten-second smoke run.
+- The installed `piwm-session` selects pixman/card0 only when efidrm's
+  framebuffer sysctl exists. Explicit environment choices remain stronger.
+
+**Bring-up limitations.** The kernel still uses vt/efifb for early text and
+panic reporting; no graphical boot splash exists yet. Recovery gettys remain
+enabled. The session log also notes that `piwm-session.target` is not started
+because no systemd service manager exists; that is separate from display and
+login hand-off.
