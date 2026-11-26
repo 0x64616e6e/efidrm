@@ -1,0 +1,84 @@
+# efidrm design
+
+A native FreeBSD KMS driver for the EFI framebuffer: one fixed mode, dumb
+buffers, legacy KMS ioctls. It exists so a Wayland compositor (πWM) can
+drive any UEFI machine's display with no GPU vendor driver, no drm-kmod,
+no LinuxKPI, no linuxulator, and no dependency on the deprecated drm2
+core (`gone_in(16)` upstream).
+
+## Decisions
+
+- **Self-contained.** efidrm implements the DRM userspace ABI on its own
+  cdev. The ABI structs are vendored in `kmod/efidrm_abi.h` (from
+  FreeBSD's libdrm headers, MIT) — not included from drm2, so drm2's
+  removal in FreeBSD 16 cannot touch this driver. The ABI is a contract
+  with libdrm, and it is stable.
+- **Legacy KMS only, deliberately.** wlroots 0.20 falls back to its
+  legacy interface when `DRM_CLIENT_CAP_ATOMIC` is refused
+  (`backend/drm/drm.c:107`). Legacy is the smallest surface that drives
+  a fixed-mode device; atomic can be added later without breaking it.
+- **Shadow framebuffer.** Userspace renders into dumb buffers (cacheable
+  RAM); the driver copies to the real firmware framebuffer (write-combined
+  kernel mapping) on SETCRTC/PAGE_FLIP. Same shape as Linux's simpledrm.
+- **vt keeps the console.** efifb/vt owns splash, console and panic text
+  on the same memory; efidrm only writes when userspace flips. With
+  `boot_mute` and no gettys nothing fights; a panic still reveals itself.
+- **Immediate flip completion.** No vblank interrupt exists; flips
+  complete in the ioctl path, events are queued (see
+  [flip-events.md](flip-events.md)).
+
+## The userspace contract (wlroots 0.20.2, verified against source)
+
+Capabilities reported by GET_CAP:
+
+| cap | value | why |
+|---|---|---|
+| DUMB_BUFFER | 1 | dumb buffers exist |
+| DUMB_PREFERRED_DEPTH | 24 | XRGB8888 |
+| DUMB_PREFER_SHADOW | 1 | we are a shadow driver |
+| PRIME | 0 | no dmabuf; pixman needs none |
+| TIMESTAMP_MONOTONIC | 1 | required by wlroots (`drm.c:85`) |
+| CURSOR_WIDTH/HEIGHT | 0 | software cursor |
+| ADDFB2_MODIFIERS | 0 | no modifiers |
+| CRTC_IN_VBLANK_EVENT | 1 | events carry CRTC index |
+| SYNCOBJ, SYNCOBJ_TIMELINE, ASYNC_PAGE_FLIP, ATOMIC_ASYNC_PAGE_FLIP | 0 | |
+
+Client caps: UNIVERSAL_PLANES accepted; ATOMIC refused (EOPNOTSUPP) —
+that refusal is what selects wlroots' legacy path.
+
+Ioctl surface: VERSION, GET_UNIQUE, GET_CAP, SET_CLIENT_CAP,
+SET_MASTER, DROP_MASTER, WAIT_VBLANK; GETRESOURCES, GETCONNECTOR,
+GETENCODER, GETCRTC, GETPLANERESOURCES, GETPLANE, SETCRTC, PAGE_FLIP,
+ADDFB, ADDFB2, RMFB, GETFB, GETPROPERTY, SETPROPERTY (DPMS only);
+CREATE_DUMB, MAP_DUMB, DESTROY_DUMB + fd mmap; read/poll for events.
+
+Rejected (ENOTTY/EINVAL): ATOMIC, PRIME, leases, cursor, gamma
+(`gamma_size=0` so it is never called), VRR (property absent), modifiers,
+SETPLANE, DIRTYFB.
+
+## Error conventions
+
+ENOTTY = not implemented; EINVAL = implemented but argument unsupported;
+EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
+
+## Risks
+
+- ABI exactness: struct drift changes ioctl numbers (size is encoded in
+  the command). Pinned by _Static_asserts in efidrm_abi.h, measured
+  against libdrm 2.4.134/amd64.
+- Full-frame memcpy per flip (~590 MB/s at 1440p60): fine for a
+  no-effects desktop; measure before promising 60 fps; damage tracking
+  is the later optimization.
+- Fake vblank: fine for wlroots; video players get a plausible counter,
+  not real timing.
+- 32-bit compat (COMPAT_FREEBSD32): not implemented; nothing 32-bit
+  drives this.
+
+## Steps
+
+0. cdev + VERSION/GET_CAP/GET_UNIQUE + client caps. *(this commit)*
+1. Mode objects + GET* ioctls + DPMS property → modetest lists the mode.
+2. Dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern.
+3. PAGE_FLIP + events + poll → animation; measure flip latency.
+4. πWM: `WLR_RENDERER=pixman` under seatd → desktop.
+5. Boot integration: splash hand-off, gettys off, greetd.

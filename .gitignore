@@ -1,0 +1,9 @@
+*.o
+*.ko
+*.so
+.depend
+opt_*.h
+kmod/efidrm-test
+test/efidrm-test
+export_syms
+.depend*
