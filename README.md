@@ -48,6 +48,7 @@ kernel, and libdrm for the test client (`pkg install libdrm`).
 make -C kmod              # builds kmod/efidrm.ko
 make -C test              # builds test/efidrm-test and test/efidrm-fbtest
 make -C test/modetest     # builds test/modetest/modetest (vendored from libdrm)
+make -C test/card0fixture # harmless card0-name reservation for guard testing
 ```
 
 ## Run on a GPU-driver-less UEFI target
@@ -73,6 +74,21 @@ run: cookie, CRTC object ID, sequence, monotonic timestamp and poll wakeup.
 modetest's `-v` test requires the `@XR24` format suffix and animates with
 immediate flip completion (there is no physical vblank to pace it).
 efidrm-fbtest reads pixels back through /dev/mem and measures copy time.
+
+## Safe card0-collision test
+
+The fixture reserves only the device name. It has no framebuffer, ioctl or
+mmap backing and never touches GPU memory. Start with both modules absent:
+
+```sh
+doas kldload test/card0fixture/card0fixture.ko
+doas kldload kmod/efidrm.ko       # must fail with EBUSY; no card1, no panic
+kldstat -m efidrm                  # must report no such module
+doas kldunload card0fixture
+doas kldload kmod/efidrm.ko       # normal recovery must work
+./test/efidrm-test /dev/dri/card0
+doas kldunload efidrm
+```
 
 ## πWM on efidrm
 
@@ -109,6 +125,7 @@ test/efidrm-test.c   libdrm startup/ABI smoke test
 test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
 test/efidrm-evtest.c 240-flip poll/event ABI regression test
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)
+test/card0fixture/   name-only kmod for the safe EBUSY/cleanup test
 docs/                PLAN.md (living plan), design.md, gem-design.md,
                      flip-events.md
 ```

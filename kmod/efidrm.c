@@ -83,6 +83,7 @@ efidrm_close(struct cdev *dev, int fflag, int devtype, struct thread *td)
 
 static struct cdevsw efidrm_cdevsw = {
 	.d_version = D_VERSION_04,
+	.d_flags = D_TRACKCLOSE,
 	.d_open = efidrm_open,
 	.d_close = efidrm_close,
 	.d_read = efidrm_event_read,

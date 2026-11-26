@@ -14,8 +14,8 @@ fixes and docs.
 
 Step 4 of 5 done; step 5 in progress (2026-11-26). πWM runs on efidrm
 with wlroots legacy KMS, pixman and dumb buffers. Boot integration has
-started with verified cdev/PRIME-aware unload refusal; next are the safe
-card0-collision fixture and boot hand-off. amdgpu must stay disabled
+started with verified cdev/PRIME-aware unload refusal and a safe card0-
+collision fixture; next is the actual boot hand-off. amdgpu must stay disabled
 throughout efidrm testing.
 
 ## Steps
@@ -27,7 +27,7 @@ throughout efidrm testing.
 | 2 | dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern | **done** 2026-11-26; host test unsafe, see incident | `92e54a9` |
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc` + event-lifetime fix commit |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | step-4 commit |
-| 5 | boot integration: unload hardening, collision fixture, splash hand-off, gettys off, greetd | **in progress** | unload-hardening commit |
+| 5 | boot integration: unload hardening, collision fixture, splash hand-off, gettys off, greetd | **in progress** | `2d3afd0` + collision-fixture commit |
 
 ## Step 0 — done
 
@@ -244,3 +244,25 @@ optional hold-seconds argument for the PRIME case.
 - `efidrm-evtest /dev/dri/card0 3` holding one cdev plus two PRIME fds:
   unload is refused, the client then completes 240/240 flips, and unload
   after its close succeeds. No panic or stale state.
+
+The first expanded-smoke recovery exposed a close-accounting bug: devfs
+only called d_close on the last close, so multiple opens left a permanent
+count of one. D_TRACKCLOSE is now set and every close is accounted. One
+authorized reboot cleared the old wedged instance; the full matrix then
+passed, including final unload after the two-open allocator smoke test.
+
+### Safe card0-collision fixture — done
+
+`test/card0fixture` is a small kmod that reserves only `/dev/dri/card0`.
+It has no framebuffer mapping, scanout, ioctl or mmap path, so the guard
+can be exercised without loading amdgpu or risking GPU VRAM.
+
+**Verified live:** fixture load → efidrm load fails EBUSY and is absent,
+card1 is not created, the automatic failed-MOD_LOAD cleanup is safe →
+fixture unload → normal efidrm load, full smoke PASS, final unload PASS.
+This closes the previous failed-load recovery test debt.
+
+**Expected unsupported probes:** nr `0xb1` is SETGAMMA and nr `0xa5` is
+SETPLANE. They are deliberately unimplemented and logged once per module
+load; modetest tolerates the gamma failure, and these messages are not the
+πWM startup failures. Do not treat them as scanout errors.

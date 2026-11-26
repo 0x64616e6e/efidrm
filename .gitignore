@@ -12,3 +12,6 @@ export_syms
 *.full
 test/efidrm-fbtest
 test/efidrm-evtest
+test/card0fixture/machine
+test/card0fixture/x86
+test/card0fixture/i386
