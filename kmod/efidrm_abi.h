@@ -189,7 +189,7 @@ struct drm_event_vblank {
 	uint32_t	 tv_sec;	/* CLOCK_MONOTONIC (we claim the cap) */
 	uint32_t	 tv_usec;
 	uint32_t	 sequence;	/* vblank counter, increasing */
-	uint32_t	 crtc_id;	/* CRTC *index* (cap 0x12), not obj id */
+	uint32_t	 crtc_id;	/* CRTC object id (cap 0x12), not index */
 };
 
 /* ------------------------------------------------------------------ */
@@ -239,7 +239,7 @@ struct drm_mode_crtc {
 	uint32_t	 fb_id;
 	uint32_t	 x;
 	uint32_t	 y;
-	uint32_t	 gamma_size;	/* 0: SETGAMMA is never called */
+	uint32_t	 gamma_size;	/* 0: no gamma hardware */
 	uint32_t	 mode_valid;
 	struct drm_mode_modeinfo mode;
 };

@@ -28,11 +28,10 @@
 /*
  * efidrm_ioctl.c — the ioctl dispatch.
  *
- * Step 0 implements the identity surface: VERSION, GET_UNIQUE, GET_CAP,
- * SET_CLIENT_CAP, SET_MASTER/DROP_MASTER.  Everything else returns
- * ENOTTY (the DRM convention for "not implemented"; libdrm maps it to
- * "unsupported" cleanly) and is logged once per command, so a probing
- * userspace (wlroots) tells us what to build next.
+ * The identity surface is handled here; KMS and dumb-buffer commands are
+ * routed to their implementations. Unknown commands return ENOTTY (the
+ * DRM convention for "not implemented") and are logged once per command,
+ * so a probing userspace (wlroots) tells us what to build next.
  *
  * IMPORTANT — FreeBSD ioctl convention (sys_generic.c:sys_ioctl):
  * for commands with IOC_IN/IOC_OUT (all _IOW/_IOWR), the kernel has
@@ -128,7 +127,7 @@ efidrm_ioctl_get_cap(struct efidrm_softc *sc, caddr_t data)
 		cap->value = 1;	/* events carry nanouptime() timestamps */
 		break;
 	case DRM_CAP_CRTC_IN_VBLANK_EVENT:
-		cap->value = 1;	/* events carry the CRTC index */
+		cap->value = 1;	/* events carry the CRTC object id */
 		break;
 	case DRM_CAP_PRIME:
 	case DRM_CAP_ASYNC_PAGE_FLIP:
@@ -186,8 +185,7 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 		return (efidrm_ioctl_set_client_cap(sc, data));
 	case DRM_IOCTL_SET_MASTER:
 	case DRM_IOCTL_DROP_MASTER:
-		/* Step 0: a single-client world; real master tracking
-		 * arrives with the KMS ioctls in step 1. */
+		/* Single-client by design; no master tracking. */
 		return (0);
 	case DRM_IOCTL_MODE_GETRESOURCES:
 	case DRM_IOCTL_MODE_GETCONNECTOR:
@@ -204,6 +202,8 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	case DRM_IOCTL_MODE_RMFB:
 	case DRM_IOCTL_MODE_GETFB:
 	case DRM_IOCTL_MODE_SETCRTC:
+	case DRM_IOCTL_MODE_PAGE_FLIP:
+	case DRM_IOCTL_WAIT_VBLANK:
 		return (efidrm_kms_ioctl(sc, cmd, data));
 	case DRM_IOCTL_MODE_CREATE_DUMB:
 	case DRM_IOCTL_MODE_MAP_DUMB:

@@ -26,12 +26,11 @@
  */
 
 /*
- * efidrm.c — module glue and the /dev/dri/card0 character device.
+ * efidrm.c — module glue and the /dev/dri/cardN character device.
  *
- * Step 0: the device exists, answers VERSION/GET_CAP/GET_UNIQUE and the
- * master/client-cap ioctls, and nothing else.  The EFI framebuffer is
- * read from the loader's metadata here (the same hand-over vt's efifb
- * console uses) but not yet mapped: scanout arrives with the KMS ioctls.
+ * The EFI framebuffer comes from the same loader metadata used by vt's
+ * efifb console.  Device creation and the GPU-ownership guard run before
+ * that memory is mapped or accessed.
  */
 
 #include <sys/param.h>
@@ -74,29 +73,13 @@ efidrm_close(struct cdev *dev, int fflag, int devtype, struct thread *td)
 	return (0);
 }
 
-static int
-efidrm_read(struct cdev *dev, struct uio *uio, int ioflag)
-{
-
-	/* No events before step 3 (page flips); never block. */
-	return (EAGAIN);
-}
-
-static int
-efidrm_poll(struct cdev *dev, int events, struct thread *td)
-{
-
-	/* Nothing to report until events exist. */
-	return (0);
-}
-
 static struct cdevsw efidrm_cdevsw = {
 	.d_version = D_VERSION_04,
 	.d_open = efidrm_open,
 	.d_close = efidrm_close,
-	.d_read = efidrm_read,
+	.d_read = efidrm_event_read,
 	.d_ioctl = efidrm_ioctl,
-	.d_poll = efidrm_poll,
+	.d_poll = efidrm_event_poll,
 	.d_mmap = efidrm_gem_mmap,
 	.d_name = "efidrm",
 };
@@ -135,14 +118,46 @@ static int
 efidrm_load(void)
 {
 	struct efidrm_softc *sc = &efidrm_softc;
-	int error;
+	int error, allow_gpu = 0, unit;
 
+	memset(sc, 0, sizeof(*sc));
 	mtx_init(&sc->lock, "efidrm", NULL, MTX_DEF);
 	mtx_init(&sc->gem_lock, "efidrm gem", NULL, MTX_DEF);
+	sc->locks_initialized = true;
 	LIST_INIT(&sc->gems);
 	LIST_INIT(&sc->fbs);
+	TAILQ_INIT(&sc->events);
 	sc->next_handle = 1;
 	sc->next_fb_id = 100;
+
+	/*
+	 * Safety guard (PLAN.md, step 3 incident): if card0 is already
+	 * taken, another KMS driver owns the display — and on such a
+	 * machine the "EFI framebuffer" is that GPU's live VRAM, not
+	 * free firmware memory.  Writing to it corrupts the GPU (a
+	 * Radeon ring timeout and reset, in the incident).  Refuse to
+	 * load unless explicitly overridden.  This check deliberately
+	 * precedes the framebuffer mapping as well as all writes.
+	 */
+	TUNABLE_INT_FETCH("hw.efidrm.allow_with_gpu", &allow_gpu);
+
+	error = make_dev_p(MAKEDEV_WAITOK | MAKEDEV_CHECKNAME, &sc->dev,
+	    &efidrm_cdevsw, 0, UID_ROOT, GID_WHEEL, 0660, "dri/card0");
+	if (error == EEXIST && !allow_gpu) {
+		printf("efidrm: another DRM driver owns card0; the EFI "
+		    "framebuffer is live GPU memory there.  Refusing to load "
+		    "(hw.efidrm.allow_with_gpu=1 overrides).\n");
+		return (EBUSY);
+	}
+	for (unit = 1; error == EEXIST && unit < 8; unit++)
+		error = make_dev_p(MAKEDEV_WAITOK | MAKEDEV_CHECKNAME,
+		    &sc->dev, &efidrm_cdevsw, 0, UID_ROOT, GID_WHEEL, 0660,
+		    "dri/card%d", unit);
+	if (error != 0) {
+		printf("efidrm: make_dev failed: %d\n", error);
+		return (error);
+	}
+	sc->dev->si_drv1 = sc;
 
 	efidrm_probe_fb(sc);
 	if (sc->fb_valid) {
@@ -153,25 +168,10 @@ efidrm_load(void)
 			    "SETCRTC will fail\n");
 	}
 
-	error = EEXIST;
-	for (int unit = 0; unit < 8 && error == EEXIST; unit++) {
-		error = make_dev_p(MAKEDEV_WAITOK | MAKEDEV_CHECKNAME,
-		    &sc->dev, &efidrm_cdevsw, 0, UID_ROOT, GID_WHEEL, 0660,
-		    "dri/card%d", unit);
-	}
-	if (error != 0) {
-		printf("efidrm: make_dev failed: %d\n", error);
-		if (sc->fb_va != NULL)
-			pmap_unmapdev(sc->fb_va, sc->fb.size);
-		mtx_destroy(&sc->gem_lock);
-		mtx_destroy(&sc->lock);
-		return (error);
-	}
-	sc->dev->si_drv1 = sc;
-
 	efidrm_kms_init(sc);
 
 	sysctl_ctx_init(&sc->sysctl_ctx);
+	sc->sysctl_initialized = true;
 	SYSCTL_ADD_U64(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
 	    "efidrm_fb_addr", CTLFLAG_RD, &sc->fb.addr, 0,
 	    "EFI framebuffer physical address");
@@ -179,7 +179,7 @@ efidrm_load(void)
 	    "efidrm_fb_size", CTLFLAG_RD, &sc->fb.size, 0,
 	    "EFI framebuffer size in bytes");
 
-	printf("efidrm: /dev/%s ready (step 2: dumb buffers + scanout)\n",
+	printf("efidrm: /dev/%s ready (step 3: page flips + events)\n",
 	    devtoname(sc->dev));
 	return (0);
 }
@@ -189,13 +189,29 @@ efidrm_unload(void)
 {
 	struct efidrm_softc *sc = &efidrm_softc;
 
-	destroy_dev(sc->dev);
-	sysctl_ctx_free(&sc->sysctl_ctx);
-	efidrm_gem_unload(sc);
-	if (sc->fb_va != NULL)
+	/* A failed MOD_LOAD also receives MOD_UNLOAD (kern_module.c), so
+	 * every part of cleanup must work for partially initialized state. */
+	if (sc->dev != NULL) {
+		destroy_dev(sc->dev);
+		sc->dev = NULL;
+	}
+	if (sc->sysctl_initialized) {
+		sysctl_ctx_free(&sc->sysctl_ctx);
+		sc->sysctl_initialized = false;
+	}
+	if (sc->locks_initialized) {
+		efidrm_event_unload(sc);
+		efidrm_gem_unload(sc);
+	}
+	if (sc->fb_va != NULL) {
 		pmap_unmapdev(sc->fb_va, sc->fb.size);
-	mtx_destroy(&sc->gem_lock);
-	mtx_destroy(&sc->lock);
+		sc->fb_va = NULL;
+	}
+	if (sc->locks_initialized) {
+		mtx_destroy(&sc->gem_lock);
+		mtx_destroy(&sc->lock);
+		sc->locks_initialized = false;
+	}
 }
 
 static int

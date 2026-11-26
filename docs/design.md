@@ -20,6 +20,17 @@ core (`gone_in(16)` upstream).
 - **Shadow framebuffer.** Userspace renders into dumb buffers (cacheable
   RAM); the driver copies to the real firmware framebuffer (write-combined
   kernel mapping) on SETCRTC/PAGE_FLIP. Same shape as Linux's simpledrm.
+- **Exclusive scanout ownership is a hard safety requirement.** The EFI
+  framebuffer address can lie inside a GPU's VRAM BAR. Once a vendor DRM
+  driver owns that GPU, the memory is live device state, not an inert
+  firmware framebuffer; CPU writes can corrupt VRAM and reset the GPU.
+  At load, efidrm therefore probes device creation before mapping the
+  framebuffer and refuses an existing `dri/card0` with `EBUSY`.
+  `hw.efidrm.allow_with_gpu=1` exists only for read-only discovery tests,
+  never for SETCRTC/PAGE_FLIP/DPMS/fbtest/modetest scanout or πWM. All
+  pixel tests belong on a target with no GPU vendor driver, preferably
+  an isolated UEFI VM. The current guard is a development-time load
+  check, not protection against a vendor driver loaded afterwards.
 - **vt keeps the console.** efifb/vt owns splash, console and panic text
   on the same memory; efidrm only writes when userspace flips. With
   `boot_mute` and no gettys nothing fights; a panic still reveals itself.
@@ -33,6 +44,12 @@ core (`gone_in(16)` upstream).
   Linux convention and fails EFAULT here). Only pointers *inside* the
   structs (drm_version.name & co) are still userspace addresses. Found
   the hard way in step 0; drm2's `drm_copy_field` is the same shape.
+- **Failed loads clean up exactly once.** FreeBSD's
+  `module_register_init()` sends `MOD_UNLOAD` after a failed `MOD_LOAD`
+  (`kern_module.c:120-123`). The load handler returns on failure without
+  doing a second local teardown; the unload handler accepts partially
+  initialized state through explicit flags. Doing both caused the step-3
+  guard test to double-destroy state and panic with a page fault.
 - **Empty GET_UNIQUE.** libdrm's `drmOpenByName` (what `modetest -M` and
   wlroots' device matching use) *skips* a device whose busid is
   non-empty, reading it as "claimed by an X server". Modern drivers
@@ -60,7 +77,7 @@ Capabilities reported by GET_CAP:
 | TIMESTAMP_MONOTONIC | 1 | required by wlroots (`drm.c:85`) |
 | CURSOR_WIDTH/HEIGHT | 0 | software cursor |
 | ADDFB2_MODIFIERS | 0 | no modifiers |
-| CRTC_IN_VBLANK_EVENT | 1 | events carry CRTC index |
+| CRTC_IN_VBLANK_EVENT | 1 | events carry the CRTC object ID (3) |
 | SYNCOBJ, SYNCOBJ_TIMELINE, ASYNC_PAGE_FLIP, ATOMIC_ASYNC_PAGE_FLIP | 0 | |
 
 Client caps: UNIVERSAL_PLANES accepted; ATOMIC refused (EOPNOTSUPP) —
@@ -73,8 +90,13 @@ ADDFB, ADDFB2, RMFB, GETFB, GETPROPERTY, SETPROPERTY (DPMS only);
 CREATE_DUMB, MAP_DUMB, DESTROY_DUMB + fd mmap; read/poll for events.
 
 Rejected (ENOTTY/EINVAL): ATOMIC, PRIME, leases, cursor, gamma
-(`gamma_size=0` so it is never called), VRR (property absent), modifiers,
-SETPLANE, DIRTYFB.
+(`gamma_size=0`; modetest still probes SETGAMMA and tolerates ENOTTY),
+VRR (property absent), modifiers, SETPLANE, DIRTYFB.
+
+Event readiness returns `POLLIN|POLLRDNORM`: wlroots uses `poll(2)`, while
+modetest uses `select(2)`, whose FreeBSD read-set mask excludes bare
+`POLLIN`. Events carry monotonic timestamps, an increasing fake sequence,
+the CRTC object ID, and the exact caller cookie. See flip-events.md.
 
 ## Error conventions
 
@@ -83,6 +105,10 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
 
 ## Risks
 
+- Scanout ownership: the step-2/early-step-3 host tests wrote the RX 580's
+  live VRAM and caused two amdgpu resets. The load guard prevents the
+  known collision but cannot prevent a later vendor-driver load; isolated
+  VM validation and eventual boot-time ownership policy remain necessary.
 - ABI exactness: struct drift changes ioctl numbers (size is encoded in
   the command). Pinned by _Static_asserts in efidrm_abi.h, measured
   against libdrm 2.4.134/amd64.

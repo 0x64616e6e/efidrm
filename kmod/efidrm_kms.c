@@ -30,8 +30,8 @@
  *
  * One connector, one encoder, one CRTC, one primary plane, one fixed
  * mode built from the EFI framebuffer's geometry.  The only property is
- * the connector's legacy DPMS (stored, not yet acted on: there is no
- * scanout control before step 2).
+ * the connector's legacy DPMS; scanout, dumb buffers and page flips are
+ * implemented below.
  *
  * Array returns follow the DRM two-call convention: the caller sets the
  * count to its array's capacity and the kernel copies min(count, n)
@@ -148,7 +148,7 @@ efidrm_kms_getresources(struct efidrm_softc *sc, caddr_t data)
 	uint32_t id;
 	int error;
 
-	res->count_fbs = 0;	/* framebuffers arrive with step 2 */
+	res->count_fbs = 0;	/* no boot framebuffer object */
 
 	id = EFIDRM_CRTC_ID;
 	if ((error = copy_u32s(res->crtc_id_ptr, &res->count_crtcs, &id, 1)) != 0)
@@ -236,10 +236,12 @@ efidrm_kms_getcrtc(struct efidrm_softc *sc, caddr_t data)
 		return (ENOENT);
 
 	c->count_connectors = 1;
-	c->fb_id = 0;		/* nothing scanned out before step 2 */
+	mtx_lock(&sc->gem_lock);
+	c->fb_id = sc->cur_fb != NULL ? sc->cur_fb->fb_id : 0;
+	mtx_unlock(&sc->gem_lock);
 	c->x = 0;
 	c->y = 0;
-	c->gamma_size = 0;	/* SETGAMMA is never called */
+	c->gamma_size = 0;	/* no gamma hardware; SETGAMMA is unsupported */
 	c->mode_valid = 1;
 	c->mode = sc->mode;
 	return (0);
@@ -263,7 +265,9 @@ efidrm_kms_getplane(struct efidrm_softc *sc, caddr_t data)
 		return (ENOENT);
 
 	p->crtc_id = EFIDRM_CRTC_ID;
-	p->fb_id = 0;
+	mtx_lock(&sc->gem_lock);
+	p->fb_id = sc->cur_fb != NULL ? sc->cur_fb->fb_id : 0;
+	mtx_unlock(&sc->gem_lock);
 	p->possible_crtcs = 1;
 	p->gamma_size = 0;
 	return (copy_u32s(p->format_type_ptr, &p->count_format_types,
@@ -607,6 +611,83 @@ efidrm_kms_setcrtc(struct efidrm_softc *sc, caddr_t data)
 }
 
 /* ------------------------------------------------------------------ */
+/* Page flips and vblank (step 3; semantics: docs/flip-events.md)      */
+/* ------------------------------------------------------------------ */
+
+static int
+efidrm_kms_page_flip(struct efidrm_softc *sc, caddr_t data)
+{
+	struct drm_mode_crtc_page_flip *f =
+	    (struct drm_mode_crtc_page_flip *)data;
+	struct efidrm_fb_obj *fb, *old;
+
+	if (f->crtc_id != EFIDRM_CRTC_ID)
+		return (ENOENT);
+	if (f->reserved != 0)
+		return (EINVAL);
+	if (f->flags & DRM_MODE_PAGE_FLIP_ASYNC)
+		return (EINVAL);	/* cap ASYNC_PAGE_FLIP is 0 */
+	if (f->flags & ~DRM_MODE_PAGE_FLIP_EVENT)
+		return (EINVAL);
+
+	/*
+	 * Completion is synchronous (the copy below), so a flip is never
+	 * pending when the next one arrives and EBUSY cannot trigger —
+	 * the same shape as simpledrm/vkms.  The event is queued before
+	 * the ioctl returns; userspace reads it on its next poll.
+	 */
+	mtx_lock(&sc->gem_lock);
+	fb = efidrm_fb_lookup(sc, f->fb_id);
+	if (fb == NULL) {
+		mtx_unlock(&sc->gem_lock);
+		return (ENOENT);
+	}
+	if (fb->width < sc->mode.hdisplay ||
+	    fb->height < sc->mode.vdisplay) {
+		mtx_unlock(&sc->gem_lock);
+		return (EINVAL);
+	}
+	efidrm_gem_ref(fb->gem);
+	old = sc->cur_fb;
+	sc->cur_fb = fb;
+	efidrm_scanout(sc, fb);
+	mtx_unlock(&sc->gem_lock);
+
+	if (old != NULL)
+		efidrm_gem_unref(sc, old->gem);
+
+	if (f->flags & DRM_MODE_PAGE_FLIP_EVENT)
+		efidrm_event_queue(sc, DRM_EVENT_FLIP_COMPLETE, f->user_data);
+	return (0);
+}
+
+static int
+efidrm_kms_wait_vblank(struct efidrm_softc *sc, caddr_t data)
+{
+	union drm_wait_vblank *v = (union drm_wait_vblank *)data;
+	struct timespec ts;
+
+	if (v->request.type & _DRM_VBLANK_SIGNAL)
+		return (EOPNOTSUPP);
+
+	if (v->request.type & _DRM_VBLANK_EVENT) {
+		efidrm_event_queue(sc, DRM_EVENT_VBLANK, v->request.signal);
+		return (0);
+	}
+
+	/* No real vblank to wait for: reply at once with the current
+	 * fake counter and a monotonic timestamp (flip-events.md). */
+	nanouptime(&ts);
+	mtx_lock(&sc->lock);
+	v->reply.sequence = sc->vblank_seq;
+	mtx_unlock(&sc->lock);
+	v->reply.type = v->request.type;
+	v->reply.tval_sec = ts.tv_sec;
+	v->reply.tval_usec = ts.tv_nsec / 1000;
+	return (0);
+}
+
+/* ------------------------------------------------------------------ */
 /* Dispatch (at the end, after all definitions)                        */
 /* ------------------------------------------------------------------ */
 
@@ -648,6 +729,10 @@ efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data)
 		return (efidrm_kms_getfb(sc, data));
 	case DRM_IOCTL_MODE_SETCRTC:
 		return (efidrm_kms_setcrtc(sc, data));
+	case DRM_IOCTL_MODE_PAGE_FLIP:
+		return (efidrm_kms_page_flip(sc, data));
+	case DRM_IOCTL_WAIT_VBLANK:
+		return (efidrm_kms_wait_vblank(sc, data));
 	default:
 		return (ENOTTY);
 	}

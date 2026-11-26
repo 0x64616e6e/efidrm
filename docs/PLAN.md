@@ -12,9 +12,12 @@ fixes and docs.
 
 ## Where we are
 
-Step 2 of 5 done (2026-11-26). Dumb buffers, mmap and SETCRTC work end
-to end: modetest's SMPTE bars land in the real framebuffer, verified
-byte-for-byte through /dev/mem. Next is step 3 (PAGE_FLIP + events).
+Step 3 of 5 implemented and committed (2026-11-26): PAGE_FLIP, queued
+flip-complete events, read/poll/select and WAIT_VBLANK. The original live
+API tests passed, but they also proved that this host's EFI framebuffer is
+amdgpu-owned VRAM. A subsequent guard-test load panicked on failed-load
+cleanup; that bug is fixed and build-verified. Next is isolated UEFI-VM
+revalidation, then step 4 (πWM). No more efidrm loads on the RX 580 host.
 
 ## Steps
 
@@ -22,9 +25,9 @@ byte-for-byte through /dev/mem. Next is step 3 (PAGE_FLIP + events).
 |---|---|---|---|
 | 0 | cdev + VERSION/GET_CAP/GET_UNIQUE + client caps | **done** 2026-11-26 | `eabd032`, `6abe47c` |
 | 1 | mode objects + GET* ioctls + DPMS property | **done** 2026-11-26 | `27b0a69` |
-| 2 | dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern | **done** 2026-11-26 | (this commit) |
-| 3 | PAGE_FLIP + events + poll → animation, flip latency measured | next | |
-| 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | | |
+| 2 | dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern | **done** 2026-11-26; host test unsafe, see incident | `92e54a9` |
+| 3 | PAGE_FLIP + events + poll → animation; ownership/panic fixes | **implemented** 2026-11-26; VM revalidation next | step-3 commit |
+| 4 | isolated VM validation, then πWM: `WLR_RENDERER=pixman` under seatd → desktop | next | |
 | 5 | boot integration: splash hand-off, gettys off, greetd | | |
 
 ## Step 0 — done
@@ -68,7 +71,8 @@ step-0 test still PASS.
   startup: full coverage, nothing missing. (In design.md.)
 - Kernel `copyout` is `__nodiscard` → all array copies propagate EFAULT.
 - modetest build needs `-lpthread` and a vendored `libdrm_macros.h`;
-  cairo optional (built without).
+  cairo optional (built without). `MAN=` keeps bsd.prog.mk from requiring
+  the unvendored modetest.1 manpage on a rebuild.
 
 ## Step 2 — done
 
@@ -101,13 +105,59 @@ reports the current fb. WC mapping of the real fb at load;
   (device_pager.c:439), so per-page bounds validation works; the
   once-per-mmap limitation the classic docs imply does not apply here.
 
-## Step 3 — next
+**Incident affecting the verification above.** The address `0xc0000000`
+was the RX 580's VRAM BAR, not inert firmware memory once amdgpu was
+loaded. The tests wrote live GPU memory: at 11:40:46 and 11:40:57 the
+kernel logged `ring gfx timeout`, `GPU reset`, and `VRAM is lost`. The
+visible session was mangled and the machine later restarted without a
+shutdown record or panic dump; the resets are the last relevant evidence,
+not proof of the restart's exact mechanism. The API/pixel assertions did
+pass, but this host was an unsafe scanout target and those tests must not
+be repeated. Steps 2–3 need isolated-target validation before step 4.
 
-**Scope.** PAGE_FLIP (validate, copy, queue flip-complete event),
-the event queue with read/poll, WAIT_VBLANK (immediate reply, fake
-counter), EBUSY on a second pending flip. Semantics:
+## Step 3 — implemented; isolated revalidation next
+
+**Scope.** PAGE_FLIP validates the CRTC/fb/flags, copies to scanout,
+updates the current fb and queues a flip-complete event. The per-device
+queue supports blocking/nonblocking read and poll/select readiness;
+queued events are freed at unload. WAIT_VBLANK replies immediately (or
+queues an event with `request.signal` as its cookie). Completion is
+synchronous, so no flip remains pending and EBUSY cannot arise. Semantics:
 [flip-events.md](flip-events.md).
 
-**Done when.** `modetest -M efidrm -s 1@3:1024x768 -v` animates
-(vblank-timed flips), `poll` wakes on each flip, the step-2 tests
-still pass, and flip latency under animation is recorded here.
+**Verified before the ownership incident.**
+- `modetest -M efidrm -s 1@3:1024x768@XR24 -v`: 241 PAGE_FLIP ioctls in
+  about five seconds, reported 813.86/898.70/895.48 Hz. This demonstrates
+  animation and immediate completion, **not vblank pacing**.
+- Small poll(2) and select(2) clients both received queued events after
+  the POLLRDNORM fix; step-0/1 discovery and step-2 fbtest still passed.
+- The already measured full-frame copy cost is 1.08 ms at 1024×768;
+  there is no separate interrupt-to-event latency because completion is
+  synchronous in the ioctl.
+
+**Found and fixed.**
+- modetest's flip test needs the `@XR24` suffix; without it fb creation
+  fails before any PAGE_FLIP is issued.
+- FreeBSD select's read set requires `POLLRDNORM`; returning bare `POLLIN`
+  worked for wlroots-style poll but left modetest asleep.
+- Re-reading wlroots 0.20.2 found that `crtc_id` must be the CRTC **object
+  ID** (3), not index 0. Its `page_flip_handler2` compares the ID with
+  `conn->crtc->id`. The code and field-by-field contract are corrected;
+  πWM itself has not yet run on efidrm.
+- **Guard-test panic, 11:59:** `/var/crash/info.0` records a good page-
+  fault dump. The original refusal path unmapped/destroyed state and
+  returned EBUSY; FreeBSD then issued MOD_UNLOAD
+  (`kern_module.c:120-123`), causing a second teardown. Load now leaves
+  cleanup to one partial-state-safe unload handler. Device creation and
+  the ownership refusal happen before framebuffer mapping. The fixed
+  module builds cleanly but has deliberately **not** been loaded on the
+  host again, so this exact recovery path remains VM-test debt.
+- `greetd_enable=NO` is confirmed after reboot, no greetd/piwm process is
+  running, and dann's login shell is bash. This restores a console test
+  environment without killing a graphical session.
+
+**Done when / exit criteria.** The implementation and incident findings
+are committed with docs. Before step 4, an isolated UEFI VM must repeat
+modetest `-v`, poll/select event reads, default GPU-collision refusal,
+failed-load recovery, normal unload, and step-0/1/2 regressions. Only
+then run πWM with `WLR_RENDERER=pixman`; the host is build-only.

@@ -6,12 +6,13 @@ UEFI machine with **no GPU vendor driver, no drm-kmod, no LinuxKPI, no
 linuxulator, and no drm2** (the in-base DRM core deprecated with
 `gone_in(16)`).
 
-Status: **step 2** — dumb buffers, mmap and SETCRTC work end to end:
-modetest's SMPTE bars land in the real framebuffer, verified through
-/dev/mem. See [docs/design.md](docs/design.md) for the design,
-[docs/gem-design.md](docs/gem-design.md) for the buffer/mmap design,
-[docs/flip-events.md](docs/flip-events.md) for the event semantics
-wlroots requires.
+Status: **step 3** — dumb buffers, SETCRTC, PAGE_FLIP and event delivery
+are implemented; modetest issued 241 flips in about five seconds and both
+poll/select event tests passed. Those host tests also exposed a critical
+ownership hazard documented below. Post-fix runtime revalidation moves to
+an isolated UEFI VM before πWM. See [docs/design.md](docs/design.md) for
+the design, [docs/gem-design.md](docs/gem-design.md) for the buffer/mmap
+design, and [docs/flip-events.md](docs/flip-events.md) for event semantics.
 
 ## Development
 
@@ -21,6 +22,22 @@ commit with docs updated in the same commit — PLAN.md (status,
 findings), design.md (decisions, contract), README (build/run). A step
 is done when the commit says what was verified and the docs say what
 was learned.
+
+## Safety: do not run scanout tests on a live GPU
+
+The firmware framebuffer may be inside a GPU's VRAM BAR. On the original
+RX 580 test host it was live amdgpu memory: writing it mangled the display
+and caused GPU resets. A later guard-test load also exposed a failed-load
+cleanup bug and panicked the host; that cleanup is fixed, but **efidrm must
+not be loaded again on the development host**. Runtime testing is moving
+to an isolated UEFI VM.
+
+When another DRM driver owns `card0`, efidrm refuses to load. The
+`hw.efidrm.allow_with_gpu=1` override is only for read-only VERSION/GET_CAP/
+GETRESOURCES discovery. Never use it for SETCRTC, PAGE_FLIP, DPMS changes,
+`efidrm-fbtest`, modetest `-s`/`-v`, or πWM. The guard cannot protect
+against a GPU driver loaded after efidrm, so the real target must prevent
+vendor GPU drivers from loading at all.
 
 ## Build
 
@@ -33,22 +50,27 @@ make -C test              # builds test/efidrm-test and test/efidrm-fbtest
 make -C test/modetest     # builds test/modetest/modetest (vendored from libdrm)
 ```
 
-## Run
+## Run on an isolated, GPU-driver-less UEFI target
+
+These are the target/VM commands, **not instructions for the RX 580 host**.
+Object IDs are connector 1, encoder 2 and CRTC 3.
 
 ```sh
-sudo kldload kmod/efidrm.ko     # or: kldload /home/dann/code/efidrm/kmod/efidrm.ko
-dmesg | tail                    # "efidrm: EFI framebuffer ... ready"
-./test/efidrm-test /dev/dri/card1   # card0 is amdgpu here; efidrm takes the next free cardN
-./test/modetest/modetest -M efidrm -c -e -p   # dump connector/encoder/CRTC/plane
-./test/modetest/modetest -M efidrm -s 1@3:1024x768   # SMPTE bars on the scanout
-sudo ./test/efidrm-fbtest /dev/dri/card1      # pixel proof via /dev/mem (+ copy timing)
-sudo kldunload efidrm
+doas kldload /home/dann/code/efidrm/kmod/efidrm.ko
+dmesg | tail                    # EFI framebuffer and /dev/dri/card0 ready
+./test/efidrm-test /dev/dri/card0
+./test/modetest/modetest -M efidrm -c -e -p
+./test/modetest/modetest -M efidrm -s 1@3:1024x768@XR24
+./test/modetest/modetest -M efidrm -s 1@3:1024x768@XR24 -v
+doas ./test/efidrm-fbtest /dev/dri/card0
+doas kldunload efidrm
 ```
 
-The smoke test opens the node through libdrm and checks the driver
-name, the capability table, the client-cap answers and the step-1
-mode-object model. modetest is the real KMS client; efidrm-fbtest
-verifies pixels land in the real framebuffer (needs root for /dev/mem).
+The smoke test checks identity, capabilities, client caps and mode-object
+discovery without writing scanout. modetest's `-v` test requires the
+`@XR24` format suffix and animates with immediate flip completion (there
+is no physical vblank to pace it). efidrm-fbtest reads pixels back through
+/dev/mem and measures copy time; it is strictly for the isolated target.
 
 ## Layout
 
@@ -56,8 +78,9 @@ verifies pixels land in the real framebuffer (needs root for /dev/mem).
 kmod/efidrm_abi.h    the vendored DRM uapi + layout constraints (read first)
 kmod/efidrm.c        module glue, cdev, EFI fb probe, WC mapping
 kmod/efidrm_ioctl.c  ioctl dispatch (identity surface)
-kmod/efidrm_kms.c    mode objects, GET*/SETPROPERTY, ADDFB*, SETCRTC, DPMS
+kmod/efidrm_kms.c    mode objects, ADDFB*, SETCRTC, PAGE_FLIP, vblank
 kmod/efidrm_gem.c    dumb buffers, handle table, d_mmap
+kmod/efidrm_event.c  event queue, read, poll/select readiness
 test/efidrm-test.c   ~80-line libdrm smoke test
 test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)

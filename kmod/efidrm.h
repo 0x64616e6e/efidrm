@@ -31,6 +31,7 @@
 #include "efidrm_abi.h"
 
 #include <sys/sysctl.h>
+#include <sys/selinfo.h>
 
 /* The EFI framebuffer description handed over by the loader. */
 struct efidrm_fb {
@@ -68,6 +69,8 @@ struct efidrm_fb_obj {
 
 struct efidrm_softc {
 	struct cdev	*dev;
+	bool		 locks_initialized;
+	bool		 sysctl_initialized;
 	struct mtx	 lock;
 	struct efidrm_fb fb;		/* valid iff fb_valid */
 	bool		 fb_valid;
@@ -91,6 +94,11 @@ struct efidrm_softc {
 	uint32_t	 next_fb_id;
 	struct efidrm_fb_obj *cur_fb;	/* on screen, holds a ref */
 	struct sysctl_ctx_list sysctl_ctx;
+
+	/* Events (step 3). */
+	TAILQ_HEAD(, efidrm_event) events;
+	struct selinfo	 selinfo;
+	uint32_t	 vblank_seq;	/* fake counter, ++ per queued event */
 };
 
 /* Object ids: one of each, stable for the life of the module. */
@@ -113,5 +121,10 @@ struct efidrm_gem *efidrm_gem_lookup(struct efidrm_softc *sc,
 void	efidrm_gem_ref(struct efidrm_gem *g);
 void	efidrm_gem_unref(struct efidrm_softc *sc, struct efidrm_gem *g);
 void	efidrm_scanout(struct efidrm_softc *sc, struct efidrm_fb_obj *fb);
+int	efidrm_event_read(struct cdev *dev, struct uio *uio, int ioflag);
+int	efidrm_event_poll(struct cdev *dev, int events, struct thread *td);
+void	efidrm_event_queue(struct efidrm_softc *sc, uint32_t type,
+	    uint64_t user_data);
+void	efidrm_event_unload(struct efidrm_softc *sc);
 
 #endif /* EFIDRM_H */
