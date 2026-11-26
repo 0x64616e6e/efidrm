@@ -64,7 +64,7 @@ main(int argc, char **argv)
 	drmModeConnectorPtr conn;
 	drmModeModeInfoPtr mode;
 	uint32_t handle, pitch, fb_id = 0, dpms_prop = 0, i;
-	uint64_t buf_size, cookie, fb_addr, fb_size;
+	uint64_t buf_size, cookie, fb_addr, fb_size, scanout_size;
 	void *map;
 	uint32_t *px;
 
@@ -158,6 +158,11 @@ main(int argc, char **argv)
 	}
 	alen = sizeof(fb_size);
 	sysctlbyname("hw.efidrm_fb_size", &fb_size, &alen, NULL, 0);
+	scanout_size = (uint64_t)mode->vdisplay * pitch;
+	if (scanout_size > fb_size) {
+		fprintf(stderr, "visible scanout exceeds the EFI framebuffer\n");
+		return (1);
+	}
 
 	memfd = open("/dev/mem", O_RDONLY);
 	if (memfd < 0) {
@@ -165,21 +170,21 @@ main(int argc, char **argv)
 		return (1);
 	}
 
-	fail += check_pixels(memfd, fb_addr, fb_size, RED, "after SETCRTC");
+	fail += check_pixels(memfd, fb_addr, scanout_size, RED, "after SETCRTC");
 
 	if (drmModeConnectorSetProperty(fd, conn->connector_id, dpms_prop,
 	    DRM_MODE_DPMS_OFF) != 0) {
 		perror("DPMS off");
 		fail++;
 	}
-	fail += check_pixels(memfd, fb_addr, fb_size, 0, "after DPMS off");
+	fail += check_pixels(memfd, fb_addr, scanout_size, 0, "after DPMS off");
 
 	if (drmModeConnectorSetProperty(fd, conn->connector_id, dpms_prop,
 	    DRM_MODE_DPMS_ON) != 0) {
 		perror("DPMS on");
 		fail++;
 	}
-	fail += check_pixels(memfd, fb_addr, fb_size, RED, "after DPMS on");
+	fail += check_pixels(memfd, fb_addr, scanout_size, RED, "after DPMS on");
 
 	drmModeRmFB(fd, fb_id);
 	drmModeDestroyDumbBuffer(fd, handle);

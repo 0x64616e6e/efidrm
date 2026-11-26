@@ -26,6 +26,8 @@ core (`gone_in(16)` upstream).
   holding a GEM reference; FD_TO_HANDLE returns the existing handle with a
   reference paired by GEM_CLOSE. This supports wlroots' buffer hand-off
   without Linux dma-buf, drm2, or LinuxKPI. Other devices' fds are refused.
+  PRIME fileops implement `fo_fill_kinfo` for procstat and process core dumps,
+  and close saves the softc pointer before freeing the per-fd structure.
 - **Exclusive scanout ownership is a hard safety requirement.** The EFI
   framebuffer address can lie inside a GPU's VRAM BAR. Once a vendor DRM
   driver owns that GPU, the memory is live device state, not an inert
@@ -55,6 +57,9 @@ core (`gone_in(16)` upstream).
   detects `hw.efidrm_fb_addr` and only then defaults to pixman and card0;
   explicit environment settings still win, and other DRM sessions are
   unaffected. No Linux service, Linuxulator module or LinuxKPI is involved.
+  `efi_max_resolution=5k` overrides the stock `1x1` limit so the loader picks
+  the largest GOP mode up to 5K before `ExitBootServices`; efidrm inherits
+  that mode and does not pretend to change real display timings afterward.
 - **Immediate flip completion.** No vblank interrupt exists; flips
   complete in the ioctl path, events are queued (see
   [flip-events.md](flip-events.md)).

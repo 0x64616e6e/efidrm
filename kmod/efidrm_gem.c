@@ -43,6 +43,7 @@
 #include <sys/filedesc.h>
 #include <sys/proc.h>
 #include <sys/stat.h>
+#include <sys/user.h>
 #include <vm/vm.h>
 #include <vm/vm_param.h>
 #include <vm/pmap.h>
@@ -205,13 +206,26 @@ static int
 efidrm_prime_close(struct file *fp, struct thread *td)
 {
 	struct efidrm_prime *p = fp->f_data;
+	struct efidrm_softc *sc = p->sc;
 
 	fp->f_data = NULL;
-	efidrm_gem_unref(p->sc, p->gem);
+	efidrm_gem_unref(sc, p->gem);
 	free(p, M_DEVBUF);
-	mtx_lock(&p->sc->lock);
-	p->sc->prime_count--;
-	mtx_unlock(&p->sc->lock);
+	mtx_lock(&sc->lock);
+	sc->prime_count--;
+	mtx_unlock(&sc->lock);
+	return (0);
+}
+
+static int
+efidrm_prime_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+    struct filedesc *fdp)
+{
+	struct efidrm_prime *p = fp->f_data;
+
+	kif->kf_type = KF_TYPE_DEV;
+	snprintf(kif->kf_path, sizeof(kif->kf_path),
+	    "efidrm PRIME handle %u", p->gem->handle);
 	return (0);
 }
 
@@ -224,6 +238,7 @@ static const struct fileops efidrm_prime_fileops = {
 	.fo_kqfilter = invfo_kqfilter,
 	.fo_stat = efidrm_prime_stat,
 	.fo_close = efidrm_prime_close,
+	.fo_fill_kinfo = efidrm_prime_fill_kinfo,
 	.fo_chmod = invfo_chmod,
 	.fo_chown = invfo_chown,
 	.fo_sendfile = invfo_sendfile,

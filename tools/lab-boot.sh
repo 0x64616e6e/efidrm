@@ -45,7 +45,7 @@ install)
 	backup_files
 	install -m 555 "$root/kmod/efidrm.ko" /boot/modules/efidrm.ko
 	install -m 555 "$root/../piwm/data/piwm-session" "$session"
-	sysrc -f "$loader" efidrm_load=YES boot_mute=NO
+	sysrc -f "$loader" efidrm_load=YES boot_mute=NO efi_max_resolution=5k
 	sysrc -f "$rcconf" seatd_enable=YES greetd_enable=YES linux_enable=NO
 	sed -i '' -E 's|^command = .*|command = "/usr/bin/env WLR_RENDERER=pixman WLR_DRM_DEVICES=/dev/dri/card0 /usr/local/bin/piwm --greeter"|' "$greetd"
 	sed -i '' -E '/^ttyv0[[:space:]]/s/onifexists/off/' "$ttys"

@@ -308,3 +308,53 @@ panic reporting; no graphical boot splash exists yet. Recovery gettys remain
 enabled. The session log also notes that `piwm-session.target` is not started
 because no systemd service manager exists; that is separate from display and
 login hand-off.
+
+## Post-step-5 hardening and UEFI VM validation
+
+### PRIME descriptor/core-dump safety — done
+
+A menu reboot on 2026-11-26 reached `shutdown(8)` twice but panicked while
+πWM was dumping core. `/var/crash/vmcore.2` is a good page-fault dump:
+`kern_proc_filedesc_out` called a null `fo_fill_kinfo` on an efidrm PRIME fd.
+Every custom FreeBSD fileops table used for process descriptor export needs
+this callback. PRIME now reports `KF_TYPE_DEV` and its GEM handle. Inspection
+also found and fixed a close-path use-after-free: the code freed the per-fd
+structure before reading its softc pointer.
+
+**Verified:** `procstat -f` on live πWM lists both PRIME descriptors; a
+controlled `SIGABRT` with two PRIME fds open produced a user core and no
+kernel panic. The next actual shutdown completed without a new kernel dump.
+πWM's independent wlroots session-loss assertion remained visible and was
+fixed in πWM, not hidden here.
+
+### Automatic GOP mode and visible-buffer bounds — done
+
+The loader, not efidrm, chooses the firmware mode. Stock
+`efi_max_resolution="1x1"` made the automatic path choose the smallest mode;
+the lab override is now `5k`, selecting the largest available GOP mode up to
+5120×2880. A clean host boot selected **1920×1080** without manual input.
+Refresh remains whatever firmware selected; efidrm does not reprogram it.
+
+The bhyve UEFI framebuffer reserves 32 MiB although 1920×1080×32 uses
+8,294,400 bytes. `efidrm-fbtest` originally checked the reserved allocation's
+middle and end rather than the visible mode's, producing false failures. It
+now validates and checks exactly `height × pitch`; red/blank/red readback
+passes on both reserved-allocation shapes.
+
+### FreeBSD 15.1 UEFI bhyve guest — done
+
+With VT-x enabled, an isolated ZFS guest booted the same efidrm module and
+staged πWM at 1920×1080, with no drm-kmod or Linux compatibility packages.
+Verified over SSH and VNC:
+
+- native efidrm smoke PASS; pixel red/blank/red PASS, full-frame copy about
+  **0.74 ms** at 1920×1080;
+- πWM used legacy KMS, the dumb allocator and two pixman buffers, exposed
+  `wayland-0`, reported 1920×1080, and completed the ten-second smoke test;
+  VNC showed the rendered desktop with fonts;
+- an actual guest shutdown with the automatic DRM+libinput backend initially
+  reproduced πWM's `new_input` listener assertion. After πWM's session-loss
+  fix, the same shutdown completed with no `piwm.core`. Broken-pipe messages
+  after seatd exits are expected and are not an efidrm failure.
+- The fixed πWM was installed on the host and its real shutdown also produced
+  no new `piwm.core` or kernel dump.

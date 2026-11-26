@@ -73,7 +73,10 @@ discovery without writing scanout. efidrm-evtest validates 240 events per
 run: cookie, CRTC object ID, sequence, monotonic timestamp and poll wakeup.
 modetest's `-v` test requires the `@XR24` format suffix and animates with
 immediate flip completion (there is no physical vblank to pace it).
-efidrm-fbtest reads pixels back through /dev/mem and measures copy time.
+efidrm-fbtest reads visible-mode pixels back through /dev/mem and measures
+copy time. Its bounds are `height × pitch`, not the firmware's potentially
+larger reserved framebuffer allocation. The same driver and πWM were also
+verified in an isolated FreeBSD 15.1 UEFI bhyve guest at 1920×1080.
 
 ## Safe card0-collision test
 
@@ -115,9 +118,10 @@ three seconds before completing its normal 240-flip test.
 ## Lab boot into πWM
 
 `tools/lab-boot.sh` installs the built module and efidrm-aware
-`piwm-session`, enables efidrm/seatd/greetd, disables Linuxulator, reserves
-ttyv0 for the graphical session, and preserves ttyv1–ttyv7 as recovery
-consoles. It refuses to install if amdgpu is loaded or another driver owns
+`piwm-session`, enables efidrm/seatd/greetd, selects the largest available
+UEFI GOP mode up to 5K (`efi_max_resolution=5k`), disables Linuxulator,
+reserves ttyv0 for the graphical session, and preserves ttyv1–ttyv7 as
+recovery consoles. It refuses to install if amdgpu is loaded or another driver owns
 card0. Configuration backups use the `.efidrm-backup` suffix.
 
 ```sh
