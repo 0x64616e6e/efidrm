@@ -34,6 +34,16 @@
  * "unsupported" cleanly) and is logged once per command, so a probing
  * userspace (wlroots) tells us what to build next.
  *
+ * IMPORTANT — FreeBSD ioctl convention (sys_generic.c:sys_ioctl):
+ * for commands with IOC_IN/IOC_OUT (all _IOW/_IOWR), the kernel has
+ * already copied the argument struct into a kernel buffer and `data`
+ * points at it; writes to it are copied back to userspace on return.
+ * So handlers must NOT copyin/copyout the struct itself (that is the
+ * Linux convention, and copyin on a kernel address fails EFAULT).
+ * Only pointers *inside* the structs (drm_version.name & co) are still
+ * userspace addresses and need explicit copyout — see
+ * efidrm_copy_field, the same shape as drm2's drm_copy_field.
+ *
  * Error conventions, matching the DRM core's:
  *   ENOTTY  ioctl not implemented (or unknown command number)
  *   EINVAL  implemented, but the argument/capability is not supported
@@ -72,70 +82,49 @@ efidrm_copy_field(char *ubuf, size_t *ulen, const char *value)
 static int
 efidrm_ioctl_version(caddr_t data)
 {
-	struct drm_version v;
+	struct drm_version *v = (struct drm_version *)data;
 	int error;
 
-	error = copyin(data, &v, sizeof(v));
-	if (error != 0)
-		return (error);
+	v->version_major = 1;
+	v->version_minor = 0;
+	v->version_patchlevel = 0;
 
-	v.version_major = 1;
-	v.version_minor = 0;
-	v.version_patchlevel = 0;
-
-	error = efidrm_copy_field(v.name, &v.name_len, EFIDRM_NAME);
+	error = efidrm_copy_field(v->name, &v->name_len, EFIDRM_NAME);
 	if (error == 0)
-		error = efidrm_copy_field(v.date, &v.date_len, EFIDRM_DATE);
+		error = efidrm_copy_field(v->date, &v->date_len, EFIDRM_DATE);
 	if (error == 0)
-		error = efidrm_copy_field(v.desc, &v.desc_len, EFIDRM_DESC);
-	if (error != 0)
-		return (error);
-
-	return (copyout(&v, data, sizeof(v)));
+		error = efidrm_copy_field(v->desc, &v->desc_len, EFIDRM_DESC);
+	return (error);
 }
 
 static int
 efidrm_ioctl_get_unique(caddr_t data)
 {
-	struct drm_unique u;
-	int error;
+	struct drm_unique *u = (struct drm_unique *)data;
 
-	error = copyin(data, &u, sizeof(u));
-	if (error != 0)
-		return (error);
-
-	error = efidrm_copy_field(u.unique, &u.unique_len, EFIDRM_UNIQUE);
-	if (error != 0)
-		return (error);
-
-	return (copyout(&u, data, sizeof(u)));
+	return (efidrm_copy_field(u->unique, &u->unique_len, EFIDRM_UNIQUE));
 }
 
 static int
 efidrm_ioctl_get_cap(struct efidrm_softc *sc, caddr_t data)
 {
-	struct drm_get_cap cap;
-	int error;
+	struct drm_get_cap *cap = (struct drm_get_cap *)data;
 
-	error = copyin(data, &cap, sizeof(cap));
-	if (error != 0)
-		return (error);
-
-	switch (cap.capability) {
+	switch (cap->capability) {
 	case DRM_CAP_DUMB_BUFFER:
-		cap.value = 1;
+		cap->value = 1;
 		break;
 	case DRM_CAP_DUMB_PREFERRED_DEPTH:
-		cap.value = 24;
+		cap->value = 24;
 		break;
 	case DRM_CAP_DUMB_PREFER_SHADOW:
-		cap.value = 1;
+		cap->value = 1;
 		break;
 	case DRM_CAP_TIMESTAMP_MONOTONIC:
-		cap.value = 1;	/* events carry nanouptime() timestamps */
+		cap->value = 1;	/* events carry nanouptime() timestamps */
 		break;
 	case DRM_CAP_CRTC_IN_VBLANK_EVENT:
-		cap.value = 1;	/* events carry the CRTC index */
+		cap->value = 1;	/* events carry the CRTC index */
 		break;
 	case DRM_CAP_PRIME:
 	case DRM_CAP_ASYNC_PAGE_FLIP:
@@ -145,31 +134,26 @@ efidrm_ioctl_get_cap(struct efidrm_softc *sc, caddr_t data)
 	case DRM_CAP_SYNCOBJ:
 	case DRM_CAP_SYNCOBJ_TIMELINE:
 	case DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP:
-		cap.value = 0;
+		cap->value = 0;
 		break;
 	default:
 		return (EINVAL);
 	}
 
-	return (copyout(&cap, data, sizeof(cap)));
+	return (0);
 }
 
 static int
 efidrm_ioctl_set_client_cap(struct efidrm_softc *sc, caddr_t data)
 {
-	struct drm_set_client_cap cap;
-	int error;
+	struct drm_set_client_cap *cap = (struct drm_set_client_cap *)data;
 
-	error = copyin(data, &cap, sizeof(cap));
-	if (error != 0)
-		return (error);
-
-	switch (cap.capability) {
+	switch (cap->capability) {
 	case DRM_CLIENT_CAP_UNIVERSAL_PLANES:
-		if (cap.value > 1)
+		if (cap->value > 1)
 			return (EINVAL);
 		mtx_lock(&sc->lock);
-		sc->universal_planes = cap.value == 1;
+		sc->universal_planes = cap->value == 1;
 		mtx_unlock(&sc->lock);
 		return (0);
 	case DRM_CLIENT_CAP_ATOMIC:

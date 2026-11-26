@@ -26,6 +26,13 @@ core (`gone_in(16)` upstream).
 - **Immediate flip completion.** No vblank interrupt exists; flips
   complete in the ioctl path, events are queued (see
   [flip-events.md](flip-events.md)).
+- **FreeBSD ioctl convention.** For `_IOW`/`_IOWR` commands the kernel
+  (`sys_ioctl`, sys_generic.c) copies the argument struct into a kernel
+  buffer before `d_ioctl` and copies it back after; handlers receive a
+  kernel pointer and must not `copyin`/`copyout` the struct (that is the
+  Linux convention and fails EFAULT here). Only pointers *inside* the
+  structs (drm_version.name & co) are still userspace addresses. Found
+  the hard way in step 0; drm2's `drm_copy_field` is the same shape.
 
 ## The userspace contract (wlroots 0.20.2, verified against source)
 

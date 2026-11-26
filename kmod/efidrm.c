@@ -88,7 +88,7 @@ efidrm_poll(struct cdev *dev, int events, struct thread *td)
 }
 
 static struct cdevsw efidrm_cdevsw = {
-	.d_version = D_VERSION_01,
+	.d_version = D_VERSION_04,
 	.d_open = efidrm_open,
 	.d_close = efidrm_close,
 	.d_read = efidrm_read,
@@ -149,7 +149,7 @@ efidrm_load(void)
 	}
 	sc->dev->si_drv1 = sc;
 
-	printf("efidrm: /dev/dri/%s ready (step 0: VERSION/GET_CAP only)\n",
+	printf("efidrm: /dev/%s ready (step 0: VERSION/GET_CAP only)\n",
 	    devtoname(sc->dev));
 	return (0);
 }
