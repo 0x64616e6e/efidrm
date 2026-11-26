@@ -6,13 +6,13 @@ UEFI machine with **no GPU vendor driver, no drm-kmod, no LinuxKPI, no
 linuxulator, and no drm2** (the in-base DRM core deprecated with
 `gone_in(16)`).
 
-Status: **step 3** — dumb buffers, SETCRTC, PAGE_FLIP and event delivery
-are implemented; modetest issued 241 flips in about five seconds and both
-poll/select event tests passed. Those host tests also exposed a critical
-ownership hazard documented below. Post-fix runtime revalidation moves to
-an isolated UEFI VM before πWM. See [docs/design.md](docs/design.md) for
-the design, [docs/gem-design.md](docs/gem-design.md) for the buffer/mmap
-design, and [docs/flip-events.md](docs/flip-events.md) for event semantics.
+Status: **step 3 verified** — dumb buffers, SETCRTC, PAGE_FLIP and event
+delivery work on the lab host with amdgpu disabled. Three consecutive
+240-flip poll tests passed, three uninstrumented modetest runs animated at
+roughly 2.0–2.3 kHz, pixel readback passed, and the module unloaded
+cleanly. See [docs/design.md](docs/design.md) for the design,
+[docs/gem-design.md](docs/gem-design.md) for the buffer/mmap design, and
+[docs/flip-events.md](docs/flip-events.md) for event semantics.
 
 ## Development
 
@@ -28,9 +28,9 @@ was learned.
 The firmware framebuffer may be inside a GPU's VRAM BAR. On the original
 RX 580 test host it was live amdgpu memory: writing it mangled the display
 and caused GPU resets. A later guard-test load also exposed a failed-load
-cleanup bug and panicked the host; that cleanup is fixed, but **efidrm must
-not be loaded again on the development host**. Runtime testing is moving
-to an isolated UEFI VM.
+cleanup bug and panicked the host. That cleanup is fixed and the normal
+load/unload path is now verified live with amdgpu disabled. **Never load
+efidrm while amdgpu or another vendor DRM driver is active.**
 
 When another DRM driver owns `card0`, efidrm refuses to load. The
 `hw.efidrm.allow_with_gpu=1` override is only for read-only VERSION/GET_CAP/
@@ -50,15 +50,16 @@ make -C test              # builds test/efidrm-test and test/efidrm-fbtest
 make -C test/modetest     # builds test/modetest/modetest (vendored from libdrm)
 ```
 
-## Run on an isolated, GPU-driver-less UEFI target
+## Run on a GPU-driver-less UEFI target
 
-These are the target/VM commands, **not instructions for the RX 580 host**.
+On the lab host, keep amdgpu disabled for the entire test session.
 Object IDs are connector 1, encoder 2 and CRTC 3.
 
 ```sh
 doas kldload /home/dann/code/efidrm/kmod/efidrm.ko
 dmesg | tail                    # EFI framebuffer and /dev/dri/card0 ready
 ./test/efidrm-test /dev/dri/card0
+./test/efidrm-evtest /dev/dri/card0   # run repeatedly: close must drop old events
 ./test/modetest/modetest -M efidrm -c -e -p
 ./test/modetest/modetest -M efidrm -s 1@3:1024x768@XR24
 ./test/modetest/modetest -M efidrm -s 1@3:1024x768@XR24 -v
@@ -67,10 +68,11 @@ doas kldunload efidrm
 ```
 
 The smoke test checks identity, capabilities, client caps and mode-object
-discovery without writing scanout. modetest's `-v` test requires the
-`@XR24` format suffix and animates with immediate flip completion (there
-is no physical vblank to pace it). efidrm-fbtest reads pixels back through
-/dev/mem and measures copy time; it is strictly for the isolated target.
+discovery without writing scanout. efidrm-evtest validates 240 events per
+run: cookie, CRTC object ID, sequence, monotonic timestamp and poll wakeup.
+modetest's `-v` test requires the `@XR24` format suffix and animates with
+immediate flip completion (there is no physical vblank to pace it).
+efidrm-fbtest reads pixels back through /dev/mem and measures copy time.
 
 ## Layout
 
@@ -83,6 +85,7 @@ kmod/efidrm_gem.c    dumb buffers, handle table, d_mmap
 kmod/efidrm_event.c  event queue, read, poll/select readiness
 test/efidrm-test.c   ~80-line libdrm smoke test
 test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
+test/efidrm-evtest.c 240-flip poll/event ABI regression test
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)
 docs/                PLAN.md (living plan), design.md, gem-design.md,
                      flip-events.md

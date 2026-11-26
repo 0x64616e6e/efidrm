@@ -27,10 +27,10 @@ core (`gone_in(16)` upstream).
   At load, efidrm therefore probes device creation before mapping the
   framebuffer and refuses an existing `dri/card0` with `EBUSY`.
   `hw.efidrm.allow_with_gpu=1` exists only for read-only discovery tests,
-  never for SETCRTC/PAGE_FLIP/DPMS/fbtest/modetest scanout or πWM. All
-  pixel tests belong on a target with no GPU vendor driver, preferably
-  an isolated UEFI VM. The current guard is a development-time load
-  check, not protection against a vendor driver loaded afterwards.
+  never for SETCRTC/PAGE_FLIP/DPMS/fbtest/modetest scanout or πWM. Pixel
+  tests require a target with no GPU vendor driver; the lab host qualifies
+  only while amdgpu remains disabled. The current guard is a development-
+  time load check, not protection against a vendor driver loaded later.
 - **vt keeps the console.** efifb/vt owns splash, console and panic text
   on the same memory; efidrm only writes when userspace flips. With
   `boot_mute` and no gettys nothing fights; a panic still reveals itself.
@@ -96,7 +96,10 @@ VRR (property absent), modifiers, SETPLANE, DIRTYFB.
 Event readiness returns `POLLIN|POLLRDNORM`: wlroots uses `poll(2)`, while
 modetest uses `select(2)`, whose FreeBSD read-set mask excludes bare
 `POLLIN`. Events carry monotonic timestamps, an increasing fake sequence,
-the CRTC object ID, and the exact caller cookie. See flip-events.md.
+the CRTC object ID, and the exact caller cookie. The queue is per-device
+for the single-client design and is drained under `lock` on last close:
+a cookie from one process must never reach its next opener. Multi-client
+support would require per-open queues. See flip-events.md.
 
 ## Error conventions
 
@@ -107,8 +110,8 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
 
 - Scanout ownership: the step-2/early-step-3 host tests wrote the RX 580's
   live VRAM and caused two amdgpu resets. The load guard prevents the
-  known collision but cannot prevent a later vendor-driver load; isolated
-  VM validation and eventual boot-time ownership policy remain necessary.
+  known collision but cannot prevent a later vendor-driver load; keeping
+  amdgpu disabled and an eventual boot-time ownership policy are required.
 - ABI exactness: struct drift changes ioctl numbers (size is encoded in
   the command). Pinned by _Static_asserts in efidrm_abi.h, measured
   against libdrm 2.4.134/amd64.

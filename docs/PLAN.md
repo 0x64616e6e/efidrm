@@ -12,12 +12,12 @@ fixes and docs.
 
 ## Where we are
 
-Step 3 of 5 implemented and committed (2026-11-26): PAGE_FLIP, queued
-flip-complete events, read/poll/select and WAIT_VBLANK. The original live
-API tests passed, but they also proved that this host's EFI framebuffer is
-amdgpu-owned VRAM. A subsequent guard-test load panicked on failed-load
-cleanup; that bug is fixed and build-verified. Next is isolated UEFI-VM
-revalidation, then step 4 (πWM). No more efidrm loads on the RX 580 host.
+Step 3 of 5 done (2026-11-26): PAGE_FLIP, queued flip-complete events,
+read/poll/select and WAIT_VBLANK are verified on the lab host with amdgpu
+disabled. Failed-load cleanup and cross-client stale-event delivery are
+fixed; normal load/unload, pixel readback, 720 poll events and three
+modetest animation runs pass. Next is step 4: πWM with pixman. The vendor
+GPU driver must stay disabled throughout efidrm testing.
 
 ## Steps
 
@@ -26,8 +26,8 @@ revalidation, then step 4 (πWM). No more efidrm loads on the RX 580 host.
 | 0 | cdev + VERSION/GET_CAP/GET_UNIQUE + client caps | **done** 2026-11-26 | `eabd032`, `6abe47c` |
 | 1 | mode objects + GET* ioctls + DPMS property | **done** 2026-11-26 | `27b0a69` |
 | 2 | dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern | **done** 2026-11-26; host test unsafe, see incident | `92e54a9` |
-| 3 | PAGE_FLIP + events + poll → animation; ownership/panic fixes | **implemented** 2026-11-26; VM revalidation next | step-3 commit |
-| 4 | isolated VM validation, then πWM: `WLR_RENDERER=pixman` under seatd → desktop | next | |
+| 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc` + event-lifetime fix commit |
+| 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | next | |
 | 5 | boot integration: splash hand-off, gettys off, greetd | | |
 
 ## Step 0 — done
@@ -112,10 +112,10 @@ kernel logged `ring gfx timeout`, `GPU reset`, and `VRAM is lost`. The
 visible session was mangled and the machine later restarted without a
 shutdown record or panic dump; the resets are the last relevant evidence,
 not proof of the restart's exact mechanism. The API/pixel assertions did
-pass, but this host was an unsafe scanout target and those tests must not
-be repeated. Steps 2–3 need isolated-target validation before step 4.
+pass, but this host was an unsafe scanout target while amdgpu was loaded.
+Those tests were only safe to repeat after the vendor driver was disabled.
 
-## Step 3 — implemented; isolated revalidation next
+## Step 3 — done on the GPU-driver-less lab host
 
 **Scope.** PAGE_FLIP validates the CRTC/fb/flags, copies to scanout,
 updates the current fb and queues a flip-complete event. The per-device
@@ -149,15 +149,35 @@ synchronous, so no flip remains pending and EBUSY cannot arise. Semantics:
   returned EBUSY; FreeBSD then issued MOD_UNLOAD
   (`kern_module.c:120-123`), causing a second teardown. Load now leaves
   cleanup to one partial-state-safe unload handler. Device creation and
-  the ownership refusal happen before framebuffer mapping. The fixed
-  module builds cleanly but has deliberately **not** been loaded on the
-  host again, so this exact recovery path remains VM-test debt.
+  the ownership refusal happen before framebuffer mapping. Normal load
+  and unload are now verified live; the EBUSY/card0-collision refusal
+  itself still needs a safe fixture and remains test debt.
 - `greetd_enable=NO` is confirmed after reboot, no greetd/piwm process is
   running, and dann's login shell is bash. This restores a console test
   environment without killing a graphical session.
 
-**Done when / exit criteria.** The implementation and incident findings
-are committed with docs. Before step 4, an isolated UEFI VM must repeat
-modetest `-v`, poll/select event reads, default GPU-collision refusal,
-failed-load recovery, normal unload, and step-0/1/2 regressions. Only
-then run πWM with `WLR_RENDERER=pixman`; the host is build-only.
+- **Stale events across clients:** the device-global queue survived close.
+  A new modetest/evtest process could receive the previous process's
+  `user_data`, usually faulting in its first callback; raw reads proved
+  the pointer belonged to the preceding process. Last close now drains
+  the queue while holding `lock`, closing the open/close race. A full
+  multi-client future still needs per-open queues.
+- Test build fixes: use `bsd.progs.mk` for multiple test programs and
+  `MAN=` because these test sources have no manpages.
+
+**Live revalidation, 15.1-RELEASE-p7, amdgpu disabled.**
+- Normal `kldload` created `/dev/dri/card0`; step-0/1 discovery and
+  modetest object dumps passed. Final `kldunload` was clean.
+- `efidrm-evtest` (new, libdrm `page_flip_handler2`) validates cookie,
+  CRTC object ID, increasing sequence, monotonic timestamp and poll.
+  Three consecutive runs: **240/240 events PASS each** (720 total).
+- Three uninstrumented two-second modetest `-v` runs passed at roughly
+  **2.0–2.3 kHz**, with no stale-cookie crash. These rates are immediate
+  CPU-copy completion, not hardware refresh.
+- fbtest: red/blank/red pixel readback PASS; full-frame copy **0.43 ms**
+  average over 100 at 1024×768.
+
+**Exit criteria.** Step-0/1/2/3 regressions, poll/select event delivery,
+normal load/unload and documentation are done. The card0-EBUSY refusal is
+explicitly untested; do not manufacture a collision by loading amdgpu.
+Proceed to πWM with `WLR_RENDERER=pixman` on the GPU-driver-less lab host.

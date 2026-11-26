@@ -125,6 +125,7 @@ int	efidrm_event_read(struct cdev *dev, struct uio *uio, int ioflag);
 int	efidrm_event_poll(struct cdev *dev, int events, struct thread *td);
 void	efidrm_event_queue(struct efidrm_softc *sc, uint32_t type,
 	    uint64_t user_data);
+void	efidrm_event_drain_locked(struct efidrm_softc *sc);
 void	efidrm_event_unload(struct efidrm_softc *sc);
 
 #endif /* EFIDRM_H */

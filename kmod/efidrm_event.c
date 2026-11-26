@@ -31,9 +31,10 @@
  * field) are in docs/flip-events.md.
  *
  * One queue per device: efidrm is single-client by design.  Events are
- * queued (never delivered synchronously into the ioctl's caller);
- * poll reports readable exactly when the queue is non-empty; read
- * drains whole 32-byte events, blocking unless O_NONBLOCK.
+ * queued (never delivered synchronously into the ioctl's caller) and
+ * discarded on last close so their cookies never cross clients.  Poll
+ * reports readable exactly when the queue is non-empty; read drains
+ * whole 32-byte events, blocking unless O_NONBLOCK.
  */
 
 #include <sys/param.h>
@@ -146,14 +147,22 @@ efidrm_event_poll(struct cdev *dev, int events, struct thread *td)
 }
 
 void
-efidrm_event_unload(struct efidrm_softc *sc)
+efidrm_event_drain_locked(struct efidrm_softc *sc)
 {
 	struct efidrm_event *e;
 
-	mtx_lock(&sc->lock);
+	mtx_assert(&sc->lock, MA_OWNED);
 	while ((e = TAILQ_FIRST(&sc->events)) != NULL) {
 		TAILQ_REMOVE(&sc->events, e, link);
 		free(e, M_DEVBUF);
 	}
+}
+
+void
+efidrm_event_unload(struct efidrm_softc *sc)
+{
+
+	mtx_lock(&sc->lock);
+	efidrm_event_drain_locked(sc);
 	mtx_unlock(&sc->lock);
 }

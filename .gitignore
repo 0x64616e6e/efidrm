@@ -11,3 +11,4 @@ export_syms
 *.debug
 *.full
 test/efidrm-fbtest
+test/efidrm-evtest

@@ -69,6 +69,10 @@ efidrm_close(struct cdev *dev, int fflag, int devtype, struct thread *td)
 
 	mtx_lock(&sc->lock);
 	sc->open_count--;
+	if (sc->open_count == 0)
+		/* Event cookies belong to the closing client.  Never let the
+		 * next opener receive its pointers (modetest crashed on this). */
+		efidrm_event_drain_locked(sc);
 	mtx_unlock(&sc->lock);
 	return (0);
 }
