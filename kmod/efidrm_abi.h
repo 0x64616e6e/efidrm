@@ -307,6 +307,21 @@ struct drm_mode_get_plane_res {
 	uint32_t	 count_planes;
 };
 
+struct drm_mode_obj_get_properties {
+	uint64_t	 props_ptr;
+	uint64_t	 prop_values_ptr;
+	uint32_t	 count_props;
+	uint32_t	 obj_id;
+	uint32_t	 obj_type;
+};
+
+struct drm_mode_obj_set_property {
+	uint64_t	 value;
+	uint32_t	 prop_id;
+	uint32_t	 obj_id;
+	uint32_t	 obj_type;
+};
+
 /* ------------------------------------------------------------------ */
 /* Framebuffers and dumb buffers                                       */
 /* ------------------------------------------------------------------ */
@@ -383,6 +398,11 @@ struct drm_mode_destroy_dumb {
 /* drm_mode_get_connector.subpixel (enum subpixel_order). */
 #define	DRM_MODE_SUBPIXEL_UNKNOWN	0
 
+/* Mode types. */
+#define	DRM_MODE_TYPE_PREFERRED		(1<<3)
+#define	DRM_MODE_TYPE_USERDEF		(1<<5)
+#define	DRM_MODE_TYPE_DRIVER		(1<<6)
+
 /* Property flags. */
 #define	DRM_MODE_PROP_ENUM		(1<<3)
 #define	DRM_MODE_PROP_BLOB		(1<<4)
@@ -405,6 +425,8 @@ struct drm_mode_destroy_dumb {
 	 ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
 #define	DRM_FORMAT_XRGB8888	DRM_FOURCC_CODE('X','R','2','4')
 #define	DRM_FORMAT_ARGB8888	DRM_FOURCC_CODE('A','R','2','4')
+#define	DRM_FORMAT_XBGR8888	DRM_FOURCC_CODE('X','B','2','4')
+#define	DRM_FORMAT_RGB565	DRM_FOURCC_CODE('R','G','1','6')
 
 /* ------------------------------------------------------------------ */
 /* Ioctl numbers (FreeBSD <sys/ioccom.h> encoding, group 'd')          */
@@ -441,6 +463,8 @@ struct drm_mode_destroy_dumb {
 #define	DRM_IOCTL_MODE_GETPLANERESOURCES DRM_IOWR(0xB5, struct drm_mode_get_plane_res)
 #define	DRM_IOCTL_MODE_GETPLANE		DRM_IOWR(0xB6, struct drm_mode_get_plane)
 #define	DRM_IOCTL_MODE_ADDFB2		DRM_IOWR(0xB8, struct drm_mode_fb_cmd2)
+#define	DRM_IOCTL_MODE_OBJ_GETPROPERTIES DRM_IOWR(0xB9, struct drm_mode_obj_get_properties)
+#define	DRM_IOCTL_MODE_OBJ_SETPROPERTY	DRM_IOWR(0xBA, struct drm_mode_obj_set_property)
 
 /* ------------------------------------------------------------------ */
 /* Layout pins — measured against libdrm 2.4.134, amd64 (see note 1)   */
@@ -469,5 +493,7 @@ _Static_assert(sizeof(struct drm_mode_map_dumb) == 16, "ABI drift");
 _Static_assert(sizeof(struct drm_mode_destroy_dumb) == 4, "ABI drift");
 _Static_assert(sizeof(struct drm_mode_get_plane) == 32, "ABI drift: plane");
 _Static_assert(sizeof(struct drm_mode_get_plane_res) == 16, "ABI drift");
+_Static_assert(sizeof(struct drm_mode_obj_get_properties) == 32, "ABI drift");
+_Static_assert(sizeof(struct drm_mode_obj_set_property) == 24, "ABI drift");
 
 #endif /* EFIDRM_ABI_H */

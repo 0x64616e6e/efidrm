@@ -33,6 +33,19 @@ core (`gone_in(16)` upstream).
   Linux convention and fails EFAULT here). Only pointers *inside* the
   structs (drm_version.name & co) are still userspace addresses. Found
   the hard way in step 0; drm2's `drm_copy_field` is the same shape.
+- **Empty GET_UNIQUE.** libdrm's `drmOpenByName` (what `modetest -M` and
+  wlroots' device matching use) *skips* a device whose busid is
+  non-empty, reading it as "claimed by an X server". Modern drivers
+  report an empty unique until something claims them with SET_UNIQUE, so
+  efidrm returns `unique_len=0`. Found in step 1: a made-up busid made
+  the device unopenable by name.
+- **GET_CAP coverage.** Reviewed against every `drmGetCap` in wlroots
+  0.20.2 at startup (`backend/drm/drm.c`, `render/allocator/drm_dumb.c`):
+  CURSOR_WIDTH/HEIGHT, PRIME, CRTC_IN_VBLANK_EVENT, TIMESTAMP_MONOTONIC,
+  ASYNC_PAGE_FLIP, ATOMIC_ASYNC_PAGE_FLIP, SYNCOBJ_TIMELINE,
+  ADDFB2_MODIFIERS, DUMB_BUFFER — the table answers all of them;
+  DUMB_PREFERRED_DEPTH/DUMB_PREFER_SHADOW/SYNCOBJ are extras for other
+  clients. Nothing missing.
 
 ## The userspace contract (wlroots 0.20.2, verified against source)
 
@@ -84,8 +97,10 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
 ## Steps
 
 0. cdev + VERSION/GET_CAP/GET_UNIQUE + client caps. *(done: loads on
-   15.1, libdrm smoke test passes; EFIDRM-0)*
+   15.1, libdrm smoke test passes)*
 1. Mode objects + GET* ioctls + DPMS property → modetest lists the mode.
+   *(done: `modetest -M efidrm -c -e -p` dumps connector/encoder/CRTC/
+   plane, `modetest -w 1:DPMS:3` sets and reads back)*
 2. Dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern.
 3. PAGE_FLIP + events + poll → animation; measure flip latency.
 4. πWM: `WLR_RENDERER=pixman` under seatd → desktop.

@@ -149,7 +149,9 @@ efidrm_load(void)
 	}
 	sc->dev->si_drv1 = sc;
 
-	printf("efidrm: /dev/%s ready (step 0: VERSION/GET_CAP only)\n",
+	efidrm_kms_init(sc);
+
+	printf("efidrm: /dev/%s ready (step 1: identity + mode objects)\n",
 	    devtoname(sc->dev));
 	return (0);
 }

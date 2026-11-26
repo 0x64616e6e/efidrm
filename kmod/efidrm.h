@@ -50,9 +50,25 @@ struct efidrm_softc {
 	bool		 fb_valid;
 	uint32_t	 open_count;
 	bool		 universal_planes; /* per-fd later; one client now */
+
+	/* The one fixed mode and its derived state (step 1). */
+	struct drm_mode_modeinfo mode;
+	uint32_t	 fourcc;	/* native format, from efi_fb masks */
+	uint32_t	 mm_width;	/* physical size, 96-dpi estimate */
+	uint32_t	 mm_height;
+	uint32_t	 dpms;		/* DRM_MODE_DPMS_* */
 };
+
+/* Object ids: one of each, stable for the life of the module. */
+#define	EFIDRM_CONNECTOR_ID	1
+#define	EFIDRM_ENCODER_ID	2
+#define	EFIDRM_CRTC_ID		3
+#define	EFIDRM_PLANE_ID		4
+#define	EFIDRM_PROP_DPMS	1
 
 int	efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	    struct thread *td);
+int	efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data);
+void	efidrm_kms_init(struct efidrm_softc *sc);
 
 #endif /* EFIDRM_H */

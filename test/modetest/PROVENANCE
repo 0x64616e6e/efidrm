@@ -1,0 +1,4 @@
+Vendored from libdrm 2.4.134 (gitlab.freedesktop.org/mesa/libdrm, tag
+libdrm-2.4.134), tests/modetest/ and tests/util/, MIT licensed, so the
+step-1+ tests use the same real client users run everywhere. Built
+without cairo (pattern.c's built-in fallback draws the SMPTE bars).

@@ -61,7 +61,6 @@
 #define	EFIDRM_NAME	"efidrm"
 #define	EFIDRM_DATE	"20261126"
 #define	EFIDRM_DESC	"EFI framebuffer KMS driver"
-#define	EFIDRM_UNIQUE	"platform:efidrm0"
 
 /* Copy a string to a userspace buffer, DRM-style (see drm_copy_field):
  * at most *len bytes, no NUL added unless it fits; *len is always set
@@ -102,7 +101,12 @@ efidrm_ioctl_get_unique(caddr_t data)
 {
 	struct drm_unique *u = (struct drm_unique *)data;
 
-	return (efidrm_copy_field(u->unique, &u->unique_len, EFIDRM_UNIQUE));
+	/* Empty unique = "not claimed".  libdrm's drmOpenByName skips
+	 * devices with a non-empty busid (it reads one as "in use by an
+	 * X server"); modern drivers all report empty until something
+	 * claims the device with SET_UNIQUE. */
+	u->unique_len = 0;
+	return (0);
 }
 
 static int
@@ -185,6 +189,17 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 		/* Step 0: a single-client world; real master tracking
 		 * arrives with the KMS ioctls in step 1. */
 		return (0);
+	case DRM_IOCTL_MODE_GETRESOURCES:
+	case DRM_IOCTL_MODE_GETCONNECTOR:
+	case DRM_IOCTL_MODE_GETENCODER:
+	case DRM_IOCTL_MODE_GETCRTC:
+	case DRM_IOCTL_MODE_GETPLANERESOURCES:
+	case DRM_IOCTL_MODE_GETPLANE:
+	case DRM_IOCTL_MODE_GETPROPERTY:
+	case DRM_IOCTL_MODE_SETPROPERTY:
+	case DRM_IOCTL_MODE_OBJ_GETPROPERTIES:
+	case DRM_IOCTL_MODE_OBJ_SETPROPERTY:
+		return (efidrm_kms_ioctl(sc, cmd, data));
 	default:
 		break;
 	}
