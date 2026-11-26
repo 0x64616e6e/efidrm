@@ -57,6 +57,10 @@ efidrm_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
 	struct efidrm_softc *sc = dev->si_drv1;
 
 	mtx_lock(&sc->lock);
+	if (sc->unload_pending) {
+		mtx_unlock(&sc->lock);
+		return (EBUSY);
+	}
 	sc->open_count++;
 	mtx_unlock(&sc->lock);
 	return (0);
@@ -188,10 +192,25 @@ efidrm_load(void)
 	return (0);
 }
 
-static void
+static int
 efidrm_unload(void)
 {
 	struct efidrm_softc *sc = &efidrm_softc;
+
+	if (!sc->locks_initialized)
+		return (0);
+	mtx_lock(&sc->lock);
+	if (sc->open_count != 0 || sc->prime_count != 0) {
+		uint32_t opens = sc->open_count, primes = sc->prime_count;
+
+		mtx_unlock(&sc->lock);
+		printf("efidrm: unload refused: %u cdev open(s), %u PRIME fd(s)\n",
+		    opens, primes);
+		return (EBUSY);
+	}
+	/* Reject an opener that races the actual teardown. */
+	sc->unload_pending = true;
+	mtx_unlock(&sc->lock);
 
 	/* A failed MOD_LOAD also receives MOD_UNLOAD (kern_module.c), so
 	 * every part of cleanup must work for partially initialized state. */
@@ -216,6 +235,7 @@ efidrm_unload(void)
 		mtx_destroy(&sc->lock);
 		sc->locks_initialized = false;
 	}
+	return (0);
 }
 
 static int
@@ -226,8 +246,7 @@ efidrm_modevent(module_t mod, int type, void *arg)
 	case MOD_LOAD:
 		return (efidrm_load());
 	case MOD_UNLOAD:
-		efidrm_unload();
-		return (0);
+		return (efidrm_unload());
 	default:
 		return (EOPNOTSUPP);
 	}

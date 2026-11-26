@@ -12,12 +12,11 @@ fixes and docs.
 
 ## Where we are
 
-Step 4 of 5 done (2026-11-26): πWM runs on efidrm with wlroots legacy
-KMS, pixman and dumb buffers. Native PRIME fds, plane-type discovery,
-allocator reopen, CLOSEFB and cursor hiding complete the startup contract.
-A ten-second live compositor session exited 0; step-0/1/2/3 regressions
-pass and the module unloads cleanly. Next is step 5: boot integration.
-amdgpu must stay disabled throughout efidrm testing.
+Step 4 of 5 done; step 5 in progress (2026-11-26). πWM runs on efidrm
+with wlroots legacy KMS, pixman and dumb buffers. Boot integration has
+started with verified cdev/PRIME-aware unload refusal; next are the safe
+card0-collision fixture and boot hand-off. amdgpu must stay disabled
+throughout efidrm testing.
 
 ## Steps
 
@@ -28,7 +27,7 @@ amdgpu must stay disabled throughout efidrm testing.
 | 2 | dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern | **done** 2026-11-26; host test unsafe, see incident | `92e54a9` |
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc` + event-lifetime fix commit |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | step-4 commit |
-| 5 | boot integration: splash hand-off, gettys off, greetd | next | |
+| 5 | boot integration: unload hardening, collision fixture, splash hand-off, gettys off, greetd | **in progress** | unload-hardening commit |
 
 ## Step 0 — done
 
@@ -226,7 +225,22 @@ type discovery, allocator reopen, and framebuffer/cursor cleanup.
   is not an efidrm fault and is not fixed here; successful startup avoids
   that failure path.
 
-**Remaining before production boot.** Do not unload with cdev/PRIME fds
-open; explicit unload refusal is future hardening. The card0-collision
-refusal still lacks a safe fixture. VT/getty/greetd hand-off and restoring
-the desired boot-time greeter are step 5, not part of this smoke session.
+**Remaining before production boot.** The card0-collision refusal still
+lacks a safe fixture. VT/getty/greetd hand-off and restoring the desired
+boot-time greeter are step 5, not part of this smoke session.
+
+## Step 5 — in progress: safe boot integration
+
+### Unload hardening — done
+
+The softc counts cdev opens and PRIME fds. MOD_UNLOAD returns EBUSY while
+either is live; after the last close, unload_pending rejects a racing new
+opener before device/GEM/event teardown. `efidrm-evtest` accepts an
+optional hold-seconds argument for the PRIME case.
+
+**Verified live:**
+- `exec 9<>/dev/dri/card0` followed by `kldunload efidrm`: `Device busy`,
+  module remains loaded; close fd 9, unload succeeds.
+- `efidrm-evtest /dev/dri/card0 3` holding one cdev plus two PRIME fds:
+  unload is refused, the client then completes 240/240 flips, and unload
+  after its close succeeds. No panic or stale state.

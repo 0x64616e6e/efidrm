@@ -137,6 +137,12 @@ main(int argc, char **argv)
 		perror("dumb buffer/ADDFB");
 		goto out_conn;
 	}
+	if (argc > 2) {
+		printf("holding cdev fd %d + 2 PRIME fds for %s second(s)\n", fd,
+		    argv[2]);
+		fflush(stdout);
+		sleep((unsigned int)atoi(argv[2]));
+	}
 	if (drmModeSetCrtc(fd, res->crtcs[0], b[0].fb_id, 0, 0,
 	    &conn->connector_id, 1, &conn->modes[0]) != 0) {
 		perror("SETCRTC");

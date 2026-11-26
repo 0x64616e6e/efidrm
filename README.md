@@ -6,7 +6,7 @@ UEFI machine with **no GPU vendor driver, no drm-kmod, no LinuxKPI, no
 linuxulator, and no drm2** (the in-base DRM core deprecated with
 `gone_in(16)`).
 
-Status: **step 4 verified** — πWM runs on efidrm with wlroots' legacy KMS
+Status: **step 4 verified; step 5 in progress** — πWM runs on efidrm with wlroots' legacy KMS
 interface, the pixman renderer, and the dumb allocator. A ten-second live
 session completed modeset, allocated two pixman buffers, opened
 `wayland-0`, and exited 0. Step 3 also passes consecutive event clients,
@@ -91,8 +91,10 @@ doas kldunload efidrm
 ```
 
 The startup/exit options make the smoke run finish by itself. Remove them
-for an interactive lab session. Do not unload efidrm while a compositor or
-any PRIME fd is still open; open-client unload refusal is future hardening.
+for an interactive lab session. Unload is refused with EBUSY while cdev or
+PRIME fds are open; after clients close, it proceeds normally. To exercise
+that guard, `./test/efidrm-evtest /dev/dri/card0 3` holds two PRIME fds for
+three seconds before completing its normal 240-flip test.
 
 ## Layout
 

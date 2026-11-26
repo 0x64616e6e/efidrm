@@ -75,6 +75,8 @@ struct efidrm_softc {
 	struct efidrm_fb fb;		/* valid iff fb_valid */
 	bool		 fb_valid;
 	uint32_t	 open_count;
+	uint32_t	 prime_count;
+	bool		 unload_pending;
 	bool		 universal_planes; /* per-fd later; one client now */
 
 	/* The one fixed mode and its derived state (step 1). */

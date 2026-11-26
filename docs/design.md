@@ -125,10 +125,11 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
   live VRAM and caused two amdgpu resets. The load guard prevents the
   known collision but cannot prevent a later vendor-driver load; keeping
   amdgpu disabled and an eventual boot-time ownership policy are required.
-- Module lifetime: PRIME fds refer to GEM and the softc. Never unload with
-  a compositor or PRIME fd open; explicit open-client unload refusal is
-  still hardening debt. `fget` on FreeBSD 15.1 also requires a valid
-  cap_rights_t pointer (NULL caused the PRIME-test page-fault panic).
+- Module lifetime: cdev and PRIME fds are counted. MOD_UNLOAD returns
+  EBUSY while either is open; after the counts reach zero, unload_pending
+  rejects racing new opens before teardown. PRIME fds refer to GEM and
+  the softc. `fget` on FreeBSD 15.1 also requires a valid cap_rights_t
+  pointer (NULL caused the PRIME-test page-fault panic).
 - ABI exactness: struct drift changes ioctl numbers (size is encoded in
   the command). Pinned by _Static_asserts in efidrm_abi.h, measured
   against libdrm 2.4.134/amd64.

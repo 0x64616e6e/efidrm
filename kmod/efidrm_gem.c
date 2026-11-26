@@ -209,6 +209,9 @@ efidrm_prime_close(struct file *fp, struct thread *td)
 	fp->f_data = NULL;
 	efidrm_gem_unref(p->sc, p->gem);
 	free(p, M_DEVBUF);
+	mtx_lock(&p->sc->lock);
+	p->sc->prime_count--;
+	mtx_unlock(&p->sc->lock);
 	return (0);
 }
 
@@ -256,6 +259,9 @@ efidrm_prime_handle_to_fd(struct efidrm_softc *sc,
 		free(p, M_DEVBUF);
 		return (error);
 	}
+	mtx_lock(&sc->lock);
+	sc->prime_count++;
+	mtx_unlock(&sc->lock);
 	finit(fp, FREAD | FWRITE, DTYPE_DEV, p, &efidrm_prime_fileops);
 	fdrop(fp, td);	/* the descriptor table keeps its own reference */
 	return (0);
