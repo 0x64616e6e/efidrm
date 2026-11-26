@@ -7,3 +7,6 @@ kmod/efidrm-test
 test/efidrm-test
 export_syms
 .depend*
+*.pieo
+*.debug
+*.full

@@ -83,7 +83,8 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
 
 ## Steps
 
-0. cdev + VERSION/GET_CAP/GET_UNIQUE + client caps. *(this commit)*
+0. cdev + VERSION/GET_CAP/GET_UNIQUE + client caps. *(done: loads on
+   15.1, libdrm smoke test passes; EFIDRM-0)*
 1. Mode objects + GET* ioctls + DPMS property → modetest lists the mode.
 2. Dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern.
 3. PAGE_FLIP + events + poll → animation; measure flip latency.
