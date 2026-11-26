@@ -43,6 +43,9 @@
 #include <sys/conf.h>
 #include <sys/uio.h>
 #include <sys/linker.h>
+#include <sys/sysctl.h>
+#include <vm/vm.h>
+#include <vm/pmap.h>
 #include <machine/metadata.h>
 
 #include "efidrm.h"
@@ -94,6 +97,7 @@ static struct cdevsw efidrm_cdevsw = {
 	.d_read = efidrm_read,
 	.d_ioctl = efidrm_ioctl,
 	.d_poll = efidrm_poll,
+	.d_mmap = efidrm_gem_mmap,
 	.d_name = "efidrm",
 };
 
@@ -134,7 +138,20 @@ efidrm_load(void)
 	int error;
 
 	mtx_init(&sc->lock, "efidrm", NULL, MTX_DEF);
+	mtx_init(&sc->gem_lock, "efidrm gem", NULL, MTX_DEF);
+	LIST_INIT(&sc->gems);
+	LIST_INIT(&sc->fbs);
+	sc->next_handle = 1;
+	sc->next_fb_id = 100;
+
 	efidrm_probe_fb(sc);
+	if (sc->fb_valid) {
+		sc->fb_va = pmap_mapdev_attr(sc->fb.addr, sc->fb.size,
+		    VM_MEMATTR_WRITE_COMBINING);
+		if (sc->fb_va == NULL)
+			printf("efidrm: cannot map the framebuffer WC; "
+			    "SETCRTC will fail\n");
+	}
 
 	error = EEXIST;
 	for (int unit = 0; unit < 8 && error == EEXIST; unit++) {
@@ -144,6 +161,9 @@ efidrm_load(void)
 	}
 	if (error != 0) {
 		printf("efidrm: make_dev failed: %d\n", error);
+		if (sc->fb_va != NULL)
+			pmap_unmapdev(sc->fb_va, sc->fb.size);
+		mtx_destroy(&sc->gem_lock);
 		mtx_destroy(&sc->lock);
 		return (error);
 	}
@@ -151,7 +171,15 @@ efidrm_load(void)
 
 	efidrm_kms_init(sc);
 
-	printf("efidrm: /dev/%s ready (step 1: identity + mode objects)\n",
+	sysctl_ctx_init(&sc->sysctl_ctx);
+	SYSCTL_ADD_U64(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_fb_addr", CTLFLAG_RD, &sc->fb.addr, 0,
+	    "EFI framebuffer physical address");
+	SYSCTL_ADD_U64(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_fb_size", CTLFLAG_RD, &sc->fb.size, 0,
+	    "EFI framebuffer size in bytes");
+
+	printf("efidrm: /dev/%s ready (step 2: dumb buffers + scanout)\n",
 	    devtoname(sc->dev));
 	return (0);
 }
@@ -162,6 +190,11 @@ efidrm_unload(void)
 	struct efidrm_softc *sc = &efidrm_softc;
 
 	destroy_dev(sc->dev);
+	sysctl_ctx_free(&sc->sysctl_ctx);
+	efidrm_gem_unload(sc);
+	if (sc->fb_va != NULL)
+		pmap_unmapdev(sc->fb_va, sc->fb.size);
+	mtx_destroy(&sc->gem_lock);
 	mtx_destroy(&sc->lock);
 }
 

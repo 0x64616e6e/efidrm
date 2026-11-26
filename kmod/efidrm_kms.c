@@ -46,6 +46,7 @@
 #include <sys/conf.h>
 #include <sys/uio.h>
 #include <sys/mutex.h>
+#include <sys/malloc.h>
 #include <sys/libkern.h>
 
 #include "efidrm.h"
@@ -93,6 +94,7 @@ efidrm_kms_init(struct efidrm_softc *sc)
 	depth = fls(sc->fb.mask_red | sc->fb.mask_green | sc->fb.mask_blue |
 	    sc->fb.mask_reserved);
 	bpp = roundup2(depth, 8);
+	sc->fb_bpp = bpp;
 	if (bpp == 32 && sc->fb.mask_red == 0xff0000)
 		sc->fourcc = DRM_FORMAT_XRGB8888;
 	else if (bpp == 32 && sc->fb.mask_red == 0x0000ff)
@@ -304,10 +306,11 @@ efidrm_kms_set_dpms(struct efidrm_softc *sc, uint32_t connector_id,
 	if (value > DRM_MODE_DPMS_OFF)
 		return (EINVAL);
 
-	mtx_lock(&sc->lock);
+	mtx_lock(&sc->gem_lock);
 	sc->dpms = value;
-	mtx_unlock(&sc->lock);
-	/* Stored only: blanking the picture is a step-2 concern. */
+	/* OFF blanks the scanout; ON repaints the current fb. */
+	efidrm_scanout(sc, sc->cur_fb);
+	mtx_unlock(&sc->gem_lock);
 	return (0);
 }
 
@@ -373,6 +376,240 @@ efidrm_kms_obj_setproperty(struct efidrm_softc *sc, caddr_t data)
 	return (efidrm_kms_set_dpms(sc, s->obj_id, s->prop_id, s->value));
 }
 
+/* ------------------------------------------------------------------ */
+/* Framebuffers and scanout (step 2; design: docs/gem-design.md)       */
+/* ------------------------------------------------------------------ */
+
+static struct efidrm_fb_obj *
+efidrm_fb_lookup(struct efidrm_softc *sc, uint32_t fb_id)
+{
+	struct efidrm_fb_obj *f;
+
+	LIST_FOREACH(f, &sc->fbs, link) {
+		if (f->fb_id == fb_id)
+			return (f);
+	}
+	return (NULL);
+}
+
+/* Copy a framebuffer to the real display (or blank it).  Called with
+ * gem_lock held (step-2 simplification: one lock for buffers, fbs and
+ * the current scanout; the copy is short at these sizes). */
+void
+efidrm_scanout(struct efidrm_softc *sc, struct efidrm_fb_obj *fb)
+{
+	uint8_t *dst = sc->fb_va;
+	uint32_t real_row, rows, n, y;
+
+	if (dst == NULL)
+		return;
+	if (fb == NULL || sc->dpms != DRM_MODE_DPMS_ON) {
+		memset(dst, 0, sc->fb.size);
+		return;
+	}
+
+	real_row = sc->fb.stride * (sc->fb_bpp / 8);
+	rows = MIN(fb->height, sc->fb.height);
+	if (fb->pitch == real_row && rows == sc->fb.height) {
+		memcpy(dst, fb->gem->va, (uint64_t)real_row * rows);
+		return;
+	}
+	n = MIN(fb->pitch, real_row);
+	for (y = 0; y < rows; y++)
+		memcpy(dst + (uint64_t)y * real_row,
+		    (uint8_t *)fb->gem->va + (uint64_t)y * fb->pitch, n);
+}
+
+static int
+efidrm_fb_create(struct efidrm_softc *sc, uint32_t handle, uint32_t width,
+    uint32_t height, uint32_t pitch, uint32_t format, uint32_t bpp,
+    uint32_t depth, uint32_t *fb_id_out)
+{
+	struct efidrm_gem *g;
+	struct efidrm_fb_obj *f;
+
+	mtx_lock(&sc->gem_lock);
+	g = efidrm_gem_lookup(sc, handle);
+	if (g != NULL)
+		efidrm_gem_ref(g);
+	mtx_unlock(&sc->gem_lock);
+	if (g == NULL)
+		return (ENOENT);
+
+	if (width == 0 || height == 0 || width > g->width ||
+	    height > g->height || pitch != g->pitch || bpp != g->bpp) {
+		efidrm_gem_unref(sc, g);
+		return (EINVAL);
+	}
+
+	f = malloc(sizeof(*f), M_DEVBUF, M_WAITOK | M_ZERO);
+	f->width = width;
+	f->height = height;
+	f->pitch = pitch;
+	f->format = format;
+	f->bpp = bpp;
+	f->depth = depth;
+	f->gem = g;
+
+	mtx_lock(&sc->gem_lock);
+	f->fb_id = sc->next_fb_id++;
+	LIST_INSERT_HEAD(&sc->fbs, f, link);
+	mtx_unlock(&sc->gem_lock);
+
+	*fb_id_out = f->fb_id;
+	return (0);
+}
+
+static int
+efidrm_kms_addfb(struct efidrm_softc *sc, caddr_t data)
+{
+	struct drm_mode_fb_cmd *c = (struct drm_mode_fb_cmd *)data;
+	uint32_t format;
+
+	/* Legacy ADDFB has no fourcc: derive it from bpp/depth. */
+	if (c->bpp == 32 && (c->depth == 24 || c->depth == 32))
+		format = DRM_FORMAT_XRGB8888;
+	else if (c->bpp == 16 && c->depth == 16)
+		format = DRM_FORMAT_RGB565;
+	else
+		return (EINVAL);
+
+	return (efidrm_fb_create(sc, c->handle, c->width, c->height,
+	    c->pitch, format, c->bpp, c->depth, &c->fb_id));
+}
+
+static int
+efidrm_kms_addfb2(struct efidrm_softc *sc, caddr_t data)
+{
+	struct drm_mode_fb_cmd2 *c = (struct drm_mode_fb_cmd2 *)data;
+	uint32_t format = c->pixel_format;
+	uint32_t bpp, depth;
+	uint32_t i;
+
+	if (c->flags != 0)	/* no INTERLACED, no MODIFIERS */
+		return (EINVAL);
+	for (i = 1; i < 4; i++) {
+		if (c->handles[i] != 0 || c->offsets[i] != 0)
+			return (EINVAL);
+	}
+	if (c->offsets[0] != 0)
+		return (EINVAL);
+
+	switch (format) {
+	case DRM_FORMAT_XRGB8888:
+		bpp = 32;
+		depth = 24;
+		break;
+	case DRM_FORMAT_ARGB8888:
+		bpp = 32;
+		depth = 32;
+		break;
+	case DRM_FORMAT_RGB565:
+		bpp = 16;
+		depth = 16;
+		break;
+	default:
+		return (EINVAL);
+	}
+
+	return (efidrm_fb_create(sc, c->handles[0], c->width, c->height,
+	    c->pitches[0], format, bpp, depth, &c->fb_id));
+}
+
+static int
+efidrm_kms_rmfb(struct efidrm_softc *sc, caddr_t data)
+{
+	uint32_t fb_id = *(uint32_t *)data;
+	struct efidrm_fb_obj *f;
+	bool was_cur = false;
+
+	mtx_lock(&sc->gem_lock);
+	f = efidrm_fb_lookup(sc, fb_id);
+	if (f != NULL) {
+		LIST_REMOVE(f, link);
+		if (sc->cur_fb == f) {
+			sc->cur_fb = NULL;	/* the picture stays */
+			was_cur = true;
+		}
+	}
+	mtx_unlock(&sc->gem_lock);
+	if (f == NULL)
+		return (ENOENT);
+
+	efidrm_gem_unref(sc, f->gem);		/* the fb's reference */
+	if (was_cur)
+		efidrm_gem_unref(sc, f->gem);	/* cur_fb's reference */
+	free(f, M_DEVBUF);
+	return (0);
+}
+
+static int
+efidrm_kms_getfb(struct efidrm_softc *sc, caddr_t data)
+{
+	struct drm_mode_fb_cmd *c = (struct drm_mode_fb_cmd *)data;
+	struct efidrm_fb_obj *f;
+	int error = 0;
+
+	mtx_lock(&sc->gem_lock);
+	f = efidrm_fb_lookup(sc, c->fb_id);
+	if (f == NULL)
+		error = ENOENT;
+	else {
+		c->width = f->width;
+		c->height = f->height;
+		c->pitch = f->pitch;
+		c->bpp = f->bpp;
+		c->depth = f->depth;
+		c->handle = f->gem->handle;
+	}
+	mtx_unlock(&sc->gem_lock);
+	return (error);
+}
+
+static int
+efidrm_kms_setcrtc(struct efidrm_softc *sc, caddr_t data)
+{
+	struct drm_mode_crtc *c = (struct drm_mode_crtc *)data;
+	struct efidrm_fb_obj *f = NULL, *old;
+
+	if (c->crtc_id != EFIDRM_CRTC_ID)
+		return (ENOENT);
+	if (c->mode_valid &&
+	    (c->mode.hdisplay != sc->mode.hdisplay ||
+	    c->mode.vdisplay != sc->mode.vdisplay))
+		return (EINVAL);
+
+	mtx_lock(&sc->gem_lock);
+	if (c->fb_id != 0) {
+		f = efidrm_fb_lookup(sc, c->fb_id);
+		if (f == NULL) {
+			mtx_unlock(&sc->gem_lock);
+			return (ENOENT);
+		}
+		if (f->width < sc->mode.hdisplay ||
+		    f->height < sc->mode.vdisplay) {
+			mtx_unlock(&sc->gem_lock);
+			return (EINVAL);
+		}
+		efidrm_gem_ref(f->gem);
+	}
+	old = sc->cur_fb;
+	sc->cur_fb = f;
+	efidrm_scanout(sc, f);
+	mtx_unlock(&sc->gem_lock);
+
+	/* Drop the previous cur_fb's gem reference.  The old fb object
+	 * itself stays in the table (until RMFB); only its extra
+	 * scanout reference goes away. */
+	if (old != NULL)
+		efidrm_gem_unref(sc, old->gem);
+	return (0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Dispatch (at the end, after all definitions)                        */
+/* ------------------------------------------------------------------ */
+
 int
 efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data)
 {
@@ -401,6 +638,16 @@ efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data)
 		return (efidrm_kms_obj_getproperties(sc, data));
 	case DRM_IOCTL_MODE_OBJ_SETPROPERTY:
 		return (efidrm_kms_obj_setproperty(sc, data));
+	case DRM_IOCTL_MODE_ADDFB:
+		return (efidrm_kms_addfb(sc, data));
+	case DRM_IOCTL_MODE_ADDFB2:
+		return (efidrm_kms_addfb2(sc, data));
+	case DRM_IOCTL_MODE_RMFB:
+		return (efidrm_kms_rmfb(sc, data));
+	case DRM_IOCTL_MODE_GETFB:
+		return (efidrm_kms_getfb(sc, data));
+	case DRM_IOCTL_MODE_SETCRTC:
+		return (efidrm_kms_setcrtc(sc, data));
 	default:
 		return (ENOTTY);
 	}

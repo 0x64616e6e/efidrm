@@ -12,9 +12,9 @@ fixes and docs.
 
 ## Where we are
 
-Step 1 of 5 done (2026-11-26). The device answers the identity and
-mode-object ioctls; modetest is the real client. Next is step 2, the
-first pixels on the screen.
+Step 2 of 5 done (2026-11-26). Dumb buffers, mmap and SETCRTC work end
+to end: modetest's SMPTE bars land in the real framebuffer, verified
+byte-for-byte through /dev/mem. Next is step 3 (PAGE_FLIP + events).
 
 ## Steps
 
@@ -22,8 +22,8 @@ first pixels on the screen.
 |---|---|---|---|
 | 0 | cdev + VERSION/GET_CAP/GET_UNIQUE + client caps | **done** 2026-11-26 | `eabd032`, `6abe47c` |
 | 1 | mode objects + GET* ioctls + DPMS property | **done** 2026-11-26 | `27b0a69` |
-| 2 | dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern | next | |
-| 3 | PAGE_FLIP + events + poll → animation, flip latency measured | | |
+| 2 | dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern | **done** 2026-11-26 | (this commit) |
+| 3 | PAGE_FLIP + events + poll → animation, flip latency measured | next | |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | | |
 | 5 | boot integration: splash hand-off, gettys off, greetd | | |
 
@@ -70,19 +70,44 @@ step-0 test still PASS.
 - modetest build needs `-lpthread` and a vendored `libdrm_macros.h`;
   cairo optional (built without).
 
-## Step 2 — next
+## Step 2 — done
 
-**Scope.** Dumb buffers end to end: CREATE_DUMB/MAP_DUMB/DESTROY_DUMB
-with a per-file handle table, `d_mmap` by offset cookie (cacheable RAM;
-the WC mapping of the real fb stays kernel-only), ADDFB/ADDFB2/RMFB/
-GETFB with format validation against the plane's formats, SETCRTC =
-memcpy shadow → real fb, DPMS_OFF blanks (memset 0), DPMS_ON repaints.
+**Scope.** Dumb buffers end to end (CREATE_DUMB/MAP_DUMB/DESTROY_DUMB,
+per-page-validated `d_mmap`, cookie = handle<<32; design in
+[gem-design.md](gem-design.md)), ADDFB/ADDFB2/RMFB/GETFB with format
+validation, SETCRTC = shadow→real-fb copy (single memcpy when pitches
+match, per-row otherwise), DPMS_OFF blanks / DPMS_ON repaints, GETCRTC
+reports the current fb. WC mapping of the real fb at load;
+`hw.efidrm_fb_addr`/`_size` sysctls for tests.
 
-**Done when.** `modetest -M efidrm -s 1@3:1024x768` (or the equivalent
- `-P` plane path) shows the SMPTE bars on the panel; step-0/1 tests
-still pass; flip latency of a full-frame copy is measured and recorded
-here.
+**Verified.**
+- `test/efidrm-fbtest` (doas, /dev/mem readback): red frame after
+  SETCRTC, zeros after DPMS_OFF, red again after DPMS_ON — PASS.
+- `modetest -M efidrm -s 1@3:1024x768`: SMPTE bars in the real fb
+  (first bar 0x00c0c0c0 confirmed via /dev/mem).
+- Copy cost: **1.08 ms average per full-frame SETCRTC at 1024×768×4**
+  (3 MB, ~2.9 GB/s) → ~5 ms at 2560×1440. 60 fps needs no damage
+  tracking at these sizes; revisit only if 4K becomes a target.
+- Step-0/1 smoke test (now with GETRESOURCES/GETCONNECTOR checks)
+  still PASS.
 
-**Watch.** Copy cost at 1024×768×4 B is trivial; at 2560×1440 it's
-~590 MB/s per frame — measure now, decide about damage tracking with
-numbers, not guesses.
+**Found.**
+- fbtest caught DPMS_OFF not blanking: the step-1 handler stored the
+  value but was never wired to scanout. Fixed; the test now guards it.
+- modetest calls SETGAMMA unconditionally at startup; with
+  `gamma_size=0` we return ENOTTY and it warns and continues —
+  harmless, noted so nobody "fixes" it later.
+- `d_mmap` is called per page fault by the device pager
+  (device_pager.c:439), so per-page bounds validation works; the
+  once-per-mmap limitation the classic docs imply does not apply here.
+
+## Step 3 — next
+
+**Scope.** PAGE_FLIP (validate, copy, queue flip-complete event),
+the event queue with read/poll, WAIT_VBLANK (immediate reply, fake
+counter), EBUSY on a second pending flip. Semantics:
+[flip-events.md](flip-events.md).
+
+**Done when.** `modetest -M efidrm -s 1@3:1024x768 -v` animates
+(vblank-timed flips), `poll` wakes on each flip, the step-2 tests
+still pass, and flip latency under animation is recorded here.

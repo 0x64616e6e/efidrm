@@ -30,6 +30,8 @@
 
 #include "efidrm_abi.h"
 
+#include <sys/sysctl.h>
+
 /* The EFI framebuffer description handed over by the loader. */
 struct efidrm_fb {
 	uint64_t	addr;		/* physical address of the scanout */
@@ -43,6 +45,27 @@ struct efidrm_fb {
 	uint32_t	mask_reserved;
 };
 
+/* A dumb buffer (docs/gem-design.md). */
+struct efidrm_gem {
+	uint32_t	 handle;
+	uint32_t	 refs;		/* handle + one per fb using it */
+	uint32_t	 width, height, bpp, pitch;
+	uint64_t	 size;		/* page-rounded */
+	void		*va;		/* contigmalloc: kernel address */
+	vm_paddr_t	 pa;		/* physical address, for d_mmap */
+	LIST_ENTRY(efidrm_gem) link;
+};
+
+/* A KMS framebuffer: a view of a gem buffer. */
+struct efidrm_fb_obj {
+	uint32_t	 fb_id;
+	uint32_t	 width, height, pitch;
+	uint32_t	 format;	/* DRM_FORMAT_* */
+	uint32_t	 bpp, depth;	/* for GETFB */
+	struct efidrm_gem *gem;
+	LIST_ENTRY(efidrm_fb_obj) link;
+};
+
 struct efidrm_softc {
 	struct cdev	*dev;
 	struct mtx	 lock;
@@ -54,9 +77,20 @@ struct efidrm_softc {
 	/* The one fixed mode and its derived state (step 1). */
 	struct drm_mode_modeinfo mode;
 	uint32_t	 fourcc;	/* native format, from efi_fb masks */
+	uint32_t	 fb_bpp;	/* real fb bits per pixel */
 	uint32_t	 mm_width;	/* physical size, 96-dpi estimate */
 	uint32_t	 mm_height;
 	uint32_t	 dpms;		/* DRM_MODE_DPMS_* */
+
+	/* Scanout and buffers (step 2). */
+	void		*fb_va;		/* WC mapping of the real fb */
+	struct mtx	 gem_lock;
+	LIST_HEAD(, efidrm_gem) gems;
+	uint32_t	 next_handle;
+	LIST_HEAD(, efidrm_fb_obj) fbs;
+	uint32_t	 next_fb_id;
+	struct efidrm_fb_obj *cur_fb;	/* on screen, holds a ref */
+	struct sysctl_ctx_list sysctl_ctx;
 };
 
 /* Object ids: one of each, stable for the life of the module. */
@@ -70,5 +104,14 @@ int	efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	    struct thread *td);
 int	efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data);
 void	efidrm_kms_init(struct efidrm_softc *sc);
+int	efidrm_gem_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data);
+int	efidrm_gem_mmap(struct cdev *dev, vm_ooffset_t offset,
+	    vm_paddr_t *paddr, int prot, vm_memattr_t *memattr);
+void	efidrm_gem_unload(struct efidrm_softc *sc);
+struct efidrm_gem *efidrm_gem_lookup(struct efidrm_softc *sc,
+	    uint32_t handle);
+void	efidrm_gem_ref(struct efidrm_gem *g);
+void	efidrm_gem_unref(struct efidrm_softc *sc, struct efidrm_gem *g);
+void	efidrm_scanout(struct efidrm_softc *sc, struct efidrm_fb_obj *fb);
 
 #endif /* EFIDRM_H */

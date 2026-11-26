@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <xf86drm.h>
+#include <xf86drmMode.h>
 
 static const struct {
 	int cap;
@@ -77,6 +78,43 @@ main(int argc, char **argv)
 	printf("client cap UNIVERSAL_PLANES accepted\n");
 	fail += drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1) == 0;
 	printf("client cap ATOMIC rejected (wlroots will use legacy)\n");
+
+	/* Step 1: the mode-object model, no modetest needed. */
+	drmModeResPtr res = drmModeGetResources(fd);
+	if (res == NULL) {
+		printf("GETRESOURCES failed\n");
+		fail++;
+	} else {
+		printf("resources: %d crtc %d conn %d enc %d fb\n",
+		    res->count_crtcs, res->count_connectors,
+		    res->count_encoders, res->count_fbs);
+		fail += res->count_crtcs != 1 || res->count_connectors != 1 ||
+		    res->count_encoders != 1 || res->count_fbs != 0;
+
+		drmModeConnectorPtr c = drmModeGetConnector(fd,
+		    res->connectors[0]);
+		if (c == NULL) {
+			printf("GETCONNECTOR failed\n");
+			fail++;
+		} else {
+			printf("connector %d: %s, %d mode(s), %d prop(s), %dmm\n",
+			    c->connector_id,
+			    c->connection == DRM_MODE_CONNECTED ?
+			    "connected" : "not-connected",
+			    c->count_modes, c->count_props, c->mmWidth);
+			fail += c->connection != DRM_MODE_CONNECTED ||
+			    c->count_modes != 1 || c->count_props != 1;
+			if (c->count_modes == 1) {
+				printf("mode %s %dx%d@%d\n",
+				    c->modes[0].name, c->modes[0].hdisplay,
+				    c->modes[0].vdisplay, c->modes[0].vrefresh);
+				fail += c->modes[0].hdisplay == 0 ||
+				    c->modes[0].vrefresh != 60;
+			}
+			drmModeFreeConnector(c);
+		}
+		drmModeFreeResources(res);
+	}
 
 	close(fd);
 	printf(fail == 0 ? "PASS\n" : "FAIL (%d)\n", fail);

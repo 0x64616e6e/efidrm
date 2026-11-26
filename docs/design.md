@@ -87,12 +87,17 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
   the command). Pinned by _Static_asserts in efidrm_abi.h, measured
   against libdrm 2.4.134/amd64.
 - Full-frame memcpy per flip (~590 MB/s at 1440p60): fine for a
-  no-effects desktop; measure before promising 60 fps; damage tracking
-  is the later optimization.
+  no-effects desktop; measured 1.08 ms per 3 MB frame at 1024×768
+  (~2.9 GB/s) in step 2, so ~5 ms at 1440p — 60 fps without damage
+  tracking at these sizes.
 - Fake vblank: fine for wlroots; video players get a plausible counter,
   not real timing.
 - 32-bit compat (COMPAT_FREEBSD32): not implemented; nothing 32-bit
   drives this.
+- Step-2 simplification: one mutex (`gem_lock`) covers buffers, fbs and
+  the current scanout, held across the SETCRTC copy. Correct for the
+  single-client design; revisit if the copy ever gets long (4K) or
+  clients multiply.
 
 ## Steps
 

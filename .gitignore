@@ -10,3 +10,4 @@ export_syms
 *.pieo
 *.debug
 *.full
+test/efidrm-fbtest

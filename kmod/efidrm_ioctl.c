@@ -199,7 +199,16 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	case DRM_IOCTL_MODE_SETPROPERTY:
 	case DRM_IOCTL_MODE_OBJ_GETPROPERTIES:
 	case DRM_IOCTL_MODE_OBJ_SETPROPERTY:
+	case DRM_IOCTL_MODE_ADDFB:
+	case DRM_IOCTL_MODE_ADDFB2:
+	case DRM_IOCTL_MODE_RMFB:
+	case DRM_IOCTL_MODE_GETFB:
+	case DRM_IOCTL_MODE_SETCRTC:
 		return (efidrm_kms_ioctl(sc, cmd, data));
+	case DRM_IOCTL_MODE_CREATE_DUMB:
+	case DRM_IOCTL_MODE_MAP_DUMB:
+	case DRM_IOCTL_MODE_DESTROY_DUMB:
+		return (efidrm_gem_ioctl(sc, cmd, data));
 	default:
 		break;
 	}
