@@ -96,11 +96,11 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
 
 ## Steps
 
-0. cdev + VERSION/GET_CAP/GET_UNIQUE + client caps. *(done: loads on
-   15.1, libdrm smoke test passes)*
+Status is tracked in [docs/PLAN.md](docs/PLAN.md) (the living plan;
+this file keeps the standing decisions).
+
+0. cdev + VERSION/GET_CAP/GET_UNIQUE + client caps.
 1. Mode objects + GET* ioctls + DPMS property → modetest lists the mode.
-   *(done: `modetest -M efidrm -c -e -p` dumps connector/encoder/CRTC/
-   plane, `modetest -w 1:DPMS:3` sets and reads back)*
 2. Dumb buffers + mmap + ADDFB2 + SETCRTC copy → test pattern.
 3. PAGE_FLIP + events + poll → animation; measure flip latency.
 4. πWM: `WLR_RENDERER=pixman` under seatd → desktop.

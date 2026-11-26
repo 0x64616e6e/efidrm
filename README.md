@@ -12,6 +12,15 @@ one fixed mode, DPMS property). See [docs/design.md](docs/design.md)
 for the design and the step plan, [docs/flip-events.md](docs/flip-events.md)
 for the event semantics wlroots requires.
 
+## Development
+
+[docs/PLAN.md](docs/PLAN.md) is the living development plan and the
+source of truth for status. **The rule:** every step lands as its own
+commit with docs updated in the same commit — PLAN.md (status,
+findings), design.md (decisions, contract), README (build/run). A step
+is done when the commit says what was verified and the docs say what
+was learned.
+
 ## Build
 
 Needs the kernel source tree (`/usr/src/sys`) matching the running
@@ -48,7 +57,7 @@ kmod/efidrm_ioctl.c  ioctl dispatch (identity surface)
 kmod/efidrm_kms.c    mode objects, GET*/SETPROPERTY ioctls, DPMS
 test/efidrm-test.c   ~50-line libdrm smoke test
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)
-docs/                design.md, flip-events.md
+docs/                PLAN.md (living plan), design.md, flip-events.md
 ```
 
 License: BSD-2-Clause.
