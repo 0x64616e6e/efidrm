@@ -649,3 +649,9 @@ subsequent real user login reached πWM, completing the hand-off check.
 `bectl activate efidrm-1068eb3` then promoted the validated BE. It now shows
 `NR`; the previous `default` BE and `pre-piwm` remain unmodified recovery
 choices. No module was copied into the previous BE.
+
+A subsequent normal reboot at 00:36:24 verified persistent activation: the
+same BE remains `NR`, the PIWM kernel and new module checksum match the test
+boot, and an authenticated πWM session owns exactly two 1920x1080 buffers
+(16,588,800 bytes). kldstat contains no amdgpu or Linux compatibility module,
+and `/var/crash` still contains no new dump.
