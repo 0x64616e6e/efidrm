@@ -48,6 +48,7 @@ struct efidrm_fb {
 
 struct efidrm_softc;
 struct vm_object;
+struct vm_page;
 
 /*
  * A dumb buffer (docs/gem-design.md).  The pages belong to a VM object;
@@ -60,7 +61,8 @@ struct efidrm_gem {
 	uint32_t	 width, height, bpp, pitch;
 	uint64_t	 size;		/* page-rounded */
 	struct vm_object *obj;		/* backing pages; one reference is ours */
-	void		*va;		/* wired kernel mapping of obj */
+	struct vm_page	**pages;	/* each wired once by the driver */
+	void		*va;		/* the driver's own KVA mapping of them */
 };
 
 /* A per-open name for a buffer.  refs counts CREATE_DUMB plus imports of

@@ -529,6 +529,64 @@ WITNESS kernel; as root and as an unprivileged video-group user.**
   while running, none after.
 - Nothing in dmesg on the debug kernel.
 
-**Not verified.** The lab host, and the greetd greeter-to-session
-hand-over: the session's compositor only becomes master if the greeter's
-open is gone by then.
+**Not verified.** The lab host. (The greetd hand-over follows.)
+
+### greetd hand-over in the guest, and a panic in the buffer free path — done (2026-11-27)
+
+**greetd on FreeBSD.** There is no package, and upstream greetd
+(`9cba565`) does not build or run on FreeBSD as it stands. The guest
+needed: `prctl(PR_SET_PDEATHSIG)` replaced by
+`procctl(PROC_PDEATHSIG_CTL)`; the `/proc/self/exe` re-exec replaced by
+`std::env::current_exe()`; a `/run` directory (symlink to `/var/run`);
+the PAM service in `/etc/pam.d/greetd`; an rc.d script; and a devfs rule
+giving the video group `/dev/input/*`, because the no-op seat opens input
+devices as the session user. The lab host must already carry equivalents;
+none of this is in this repository.
+
+**Hand-over verified.** `tools/lab-boot.sh install`, reboot, the πWM
+greeter (`_greetd`) on efidrm at 2048×2048, password typed through a
+uinput keyboard so the real libinput path is used, then πWM as the user:
+- greeter through seatd (what `lab-boot.sh` configures) and greeter with
+  `LIBSEAT_BACKEND=noop` and no seatd (what the lab host runs): the
+  session's open becomes master and modesets every time. 13 hand-overs
+  with the first buffer design, then 5 + 5 again after the fix below,
+  including the first login after boot and repeated log-out/log-in.
+  greetd starts the session only after the greeter has exited, so its
+  open (or seatd's on its behalf) is gone before the session's exists.
+- A second πWM started under the running session is refused (it fails
+  creating its allocator), the framebuffer contents are bit-identical
+  before and after, and the session keeps running.
+- A reboot with the session running left no core file and no dump.
+- `lab-boot.sh` still enables seatd and leaves `LIBSEAT_BACKEND` out of
+  the greeter command; the lab host has since moved to the no-op seat.
+  Both work, but the script and the host no longer match.
+
+**Panic found and fixed: "sleeping thread holds vm map (system)".**
+`/var/crash` in the guest held a dump from the first stress runs on the
+debug kernel, which had looked like plain memory exhaustion at the time.
+kgdb: one thread in `efidrm_gem_free` → `vm_map_remove(kernel_map)` →
+`vm_map_entry_unwire` → `vm_object_unwire` → `vm_page_busy_sleep`,
+asleep holding the kernel map's mutex; a second thread blocked on that
+mutex and `propagate_priority` panicked. The buffer's kernel mapping was
+a `kernel_map` entry over an object userspace also maps, so a user fault
+could hold a page busy at the wrong moment.
+- `efidrm-faulttest` (new) reproduces it: threads `madvise` and re-touch
+  a mapped buffer while its handle is destroyed and other threads
+  allocate. The previous module (`0045918`, as pushed) panicked within
+  the first run on the debug kernel **and on the stock GENERIC kernel**;
+  nothing in it needs privilege beyond opening the device.
+- Fix: the driver wires the pages itself and maps them with `kva_alloc` +
+  `pmap_qenter`; release is `pmap_qremove`, `kva_free`, `vm_page_unwire`
+  and `vm_object_deallocate`, none of which sleeps under a lock.
+  Rationale in [gem-design.md](gem-design.md).
+- Fixed module: `efidrm-faulttest` 60 s as root (16,880 buffers on the
+  stock kernel, 16,159 on the debug kernel) and as the unprivileged user;
+  every other test PASS as root and unprivileged; `efidrm-stress`
+  normally, with `hw.efidrm_buf_max` raised to 3.7 GB for memory
+  pressure, and killed mid-run; unload under live mappings; buffer bytes
+  0 and `devbuf` count unchanged afterwards; nothing in dmesg on the
+  debug kernel.
+
+**Lesson.** A hang with no console output was written off as "the test
+ran the machine out of memory" without checking `/var/crash`. Look there
+after every unexplained hang, and keep `dumpdev` set in test guests.

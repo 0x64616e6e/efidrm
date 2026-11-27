@@ -46,7 +46,7 @@ kernel, and libdrm for the test client (`pkg install libdrm`).
 
 ```sh
 make -C kmod              # builds kmod/efidrm.ko
-make -C test              # builds test/efidrm-{test,fbtest,evtest,evqtest,gemtest,authtest,stress}
+make -C test              # builds test/efidrm-{test,fbtest,evtest,evqtest,gemtest,authtest,stress,faulttest}
 make -C test/modetest     # builds test/modetest/modetest (vendored from libdrm)
 make -C test/card0fixture # harmless card0-name reservation for guard testing
 ```
@@ -65,6 +65,7 @@ dmesg | tail                    # EFI framebuffer and /dev/dri/card0 ready
 ./test/efidrm-gemtest /dev/dri/card0  # buffer lifetime, per-open handles
 ./test/efidrm-authtest /dev/dri/card0 # master, magic auth, per-open plane cap
 ./test/efidrm-stress /dev/dri/card0 30  # racing clients; then check the sysctl
+./test/efidrm-faulttest /dev/dri/card0 30  # frees buffers under page-fault load
 sysctl hw.efidrm_buf_bytes            # must be 0 with no client running
 ./test/modetest/modetest -M efidrm -c -e -p
 ./test/modetest/modetest -M efidrm -s 1@3:1024x768@XR24
@@ -183,6 +184,7 @@ test/efidrm-evqtest.c per-open event queue and cap regression test
 test/efidrm-gemtest.c buffer lifetime and per-open handle regression test
 test/efidrm-authtest.c master, authentication and plane-cap regression test
 test/efidrm-stress.c multi-threaded buffer/flip/master/close stress test
+test/efidrm-faulttest.c frees buffers while userspace faults on them
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)
 test/card0fixture/   name-only kmod for the safe EBUSY/cleanup test
 tools/lab-boot.sh    lab boot installer and backup-based rollback

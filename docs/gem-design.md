@@ -8,18 +8,32 @@ without any of them being able to outlive the pages.
 ## Backing: one VM object per buffer
 
 Each dumb buffer is an anonymous swap-backed `vm_object`
-(`vm_pager_allocate(OBJT_SWAP, ...)`), mapped into `kernel_map` and wired
-there (`vm_map_find` + `vm_map_wire`, the same shape as `shm_map()` in
-`kern/uipc_shm.c`):
+(`vm_pager_allocate(OBJT_SWAP, ...)`). At creation the driver grabs every
+page (`vm_page_grab` with `VM_ALLOC_WIRED`), zeroes it, and maps the lot
+into kernel address space of its own (`kva_alloc` + `pmap_qenter`):
 
-- `gem->obj` — the object; the driver holds one reference, the kernel
-  map entry another, and every userspace mapping one of its own;
-- `gem->va` — the wired kernel address, the memcpy source for scanout.
-  Wired pages never fault, so the copy is safe under `gem_lock`.
+- `gem->obj` — the object; the driver holds one reference and every
+  userspace mapping one of its own;
+- `gem->pages` — the pages, each wired once by the driver;
+- `gem->va` — the kernel address, the memcpy source for scanout. Wired
+  pages never fault, so the copy is safe under `gem_lock`.
 
-Pages are zero-filled by the pager (a new buffer never exposes stale
-kernel memory) and need not be physically contiguous, so large modes do
-not depend on finding 8–33 MB of contiguous RAM.
+A new buffer never exposes stale kernel memory, and the pages need not be
+physically contiguous, so large modes do not depend on finding 8–33 MB of
+contiguous RAM.
+
+**Why not a `kernel_map` entry.** The first version of this design mapped
+the object with `vm_map_find` + `vm_map_wire` on `kernel_map`, as
+`shm_map()` does. Removing such an entry unwires through
+`vm_object_unwire`, which sleeps on a busy page **while holding the
+kernel map's mutex**. Userspace maps the same object and can keep a page
+busy (any fault in progress), so a free could sleep there; the next
+thread wanting `kernel_map` then panicked in `propagate_priority` with
+"sleeping thread holds vm map (system)". That check is unconditional,
+so a stock kernel panicked too. Releasing now is `pmap_qremove`,
+`kva_free`, one atomic `vm_page_unwire` per page and
+`vm_object_deallocate`: nothing sleeps with a lock held.
+`efidrm-faulttest` is the regression test.
 
 Userspace maps the buffer cacheable (normal RAM — it is the *shadow*;
 the WC mapping of the real firmware framebuffer is kernel-only, set up
@@ -33,7 +47,8 @@ wired and no longer counted.
 
 **Lifetime.** `gem->refs` counts the driver's users: handles,
 framebuffers, the current scanout and PRIME fds. At zero the driver
-removes its kernel mapping and drops its object reference. A process
+removes its kernel mapping, unwires the pages and drops its object
+reference. A process
 that still has the buffer mmap'd keeps the object — now ordinary
 anonymous memory — through the mapping's own reference. DESTROY_DUMB,
 close(2) and kldunload therefore cannot pull pages out from under a

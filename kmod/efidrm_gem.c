@@ -62,12 +62,6 @@
 /* Buffer objects                                                      */
 /* ------------------------------------------------------------------ */
 
-/*
- * Allocate a buffer: an anonymous VM object, mapped and wired into the
- * kernel map so the scanout copy never faults (the same shape as
- * shm_map() in kern/uipc_shm.c).  Pages are zero-filled by the pager and
- * need not be physically contiguous.  Returns with refs == 1.
- */
 static void
 efidrm_gem_uncharge(struct efidrm_softc *sc, uint64_t size)
 {
@@ -77,13 +71,46 @@ efidrm_gem_uncharge(struct efidrm_softc *sc, uint64_t size)
 	mtx_unlock(&sc->gem_lock);
 }
 
+/* Undo efidrm_gem_alloc()'s hold on the first n pages and on the object.
+ * Nothing here sleeps with a lock held: vm_page_unwire() is atomic, and
+ * the kernel mapping is plain KVA the driver owns, not a kernel_map entry
+ * over the object (see efidrm_gem_alloc). */
+static void
+efidrm_gem_release_pages(struct efidrm_gem *g, vm_pindex_t n)
+{
+	vm_pindex_t i;
+
+	if (g->va != NULL) {
+		pmap_qremove((vm_offset_t)g->va, atop(g->size));
+		kva_free((vm_offset_t)g->va, g->size);
+	}
+	for (i = 0; i < n; i++)
+		vm_page_unwire(g->pages[i], PQ_ACTIVE);
+	free(g->pages, M_DEVBUF);
+	vm_object_deallocate(g->obj);
+}
+
+/*
+ * Allocate a buffer: an anonymous VM object whose pages the driver wires
+ * one by one and maps into KVA of its own, so the scanout copy never
+ * faults.  Pages are zeroed and need not be physically contiguous.
+ * Returns with refs == 1.
+ *
+ * The kernel mapping is deliberately not a kernel_map entry over the
+ * object (vm_map_find + vm_map_wire, as shm_map() does).  Removing such
+ * an entry unwires through vm_object_unwire(), which sleeps on a busy
+ * page while holding the kernel map's mutex — and userspace, which maps
+ * the same object, can keep a page busy.  The next thread to want the
+ * kernel map then panics ("sleeping thread holds vm map (system)").
+ */
 static int
 efidrm_gem_alloc(struct efidrm_softc *sc, uint32_t width, uint32_t height,
     uint32_t bpp, struct efidrm_gem **gp)
 {
 	struct efidrm_gem *g;
+	vm_pindex_t i, npages;
 	vm_offset_t kva;
-	int rv;
+	vm_page_t m;
 
 	g = malloc(sizeof(*g), M_DEVBUF, M_WAITOK | M_ZERO);
 	g->width = width;
@@ -92,6 +119,7 @@ efidrm_gem_alloc(struct efidrm_softc *sc, uint32_t width, uint32_t height,
 	g->pitch = width * (bpp / 8);
 	g->size = round_page((uint64_t)g->pitch * height);
 	g->refs = 1;
+	npages = atop(g->size);
 
 	/* Buffers are wired and charged to nobody, so the driver bounds
 	 * their total: without this one client can starve the machine. */
@@ -112,43 +140,45 @@ efidrm_gem_alloc(struct efidrm_softc *sc, uint32_t width, uint32_t height,
 		free(g, M_DEVBUF);
 		return (ENOMEM);
 	}
+	g->pages = malloc(npages * sizeof(*g->pages), M_DEVBUF, M_WAITOK);
 
-	vm_object_reference(g->obj);	/* the kernel map entry's reference */
-	kva = vm_map_min(kernel_map);
-	rv = vm_map_find(kernel_map, g->obj, 0, &kva, g->size, 0,
-	    VMFS_OPTIMAL_SPACE, VM_PROT_READ | VM_PROT_WRITE,
-	    VM_PROT_READ | VM_PROT_WRITE, 0);
-	if (rv != KERN_SUCCESS) {
-		vm_object_deallocate(g->obj);	/* the unused map reference */
-		vm_object_deallocate(g->obj);
+	/* Nobody else can reach the object yet.  vm_page_grab() may sleep
+	 * for memory (it drops the object lock to do so). */
+	VM_OBJECT_WLOCK(g->obj);
+	for (i = 0; i < npages; i++) {
+		m = vm_page_grab(g->obj, i, VM_ALLOC_NORMAL | VM_ALLOC_WIRED |
+		    VM_ALLOC_ZERO);
+		if (!vm_page_all_valid(m)) {
+			if ((m->flags & PG_ZERO) == 0)
+				pmap_zero_page(m);
+			vm_page_valid(m);
+		}
+		vm_page_xunbusy(m);
+		g->pages[i] = m;
+	}
+	VM_OBJECT_WUNLOCK(g->obj);
+
+	kva = kva_alloc(g->size);
+	if (kva == 0) {
+		efidrm_gem_release_pages(g, npages);
 		efidrm_gem_uncharge(sc, g->size);
 		free(g, M_DEVBUF);
 		return (ENOMEM);
 	}
-	rv = vm_map_wire(kernel_map, kva, kva + g->size,
-	    VM_MAP_WIRE_SYSTEM | VM_MAP_WIRE_NOHOLES);
-	if (rv != KERN_SUCCESS) {
-		vm_map_remove(kernel_map, kva, kva + g->size);
-		vm_object_deallocate(g->obj);
-		efidrm_gem_uncharge(sc, g->size);
-		free(g, M_DEVBUF);
-		return (ENOMEM);
-	}
+	pmap_qenter(kva, g->pages, npages);
 	g->va = (void *)kva;
 	*gp = g;
 	return (0);
 }
 
 /* Drop the driver's hold on the pages.  Userspace mappings hold their own
- * object references, so they stay valid (as plain anonymous memory) and
- * can never see freed kernel memory.  May sleep. */
+ * object references, so they stay valid (as plain anonymous memory, no
+ * longer wired) and can never see freed kernel memory.  May sleep. */
 static void
 efidrm_gem_free(struct efidrm_softc *sc, struct efidrm_gem *g)
 {
-	vm_offset_t kva = (vm_offset_t)g->va;
 
-	vm_map_remove(kernel_map, kva, kva + g->size);	/* unwires, unrefs */
-	vm_object_deallocate(g->obj);
+	efidrm_gem_release_pages(g, atop(g->size));
 	efidrm_gem_uncharge(sc, g->size);
 	free(g, M_DEVBUF);
 }
