@@ -7,10 +7,11 @@
  * (docs/flip-events.md).  It checks that
  *   - an event goes only to the open that armed it;
  *   - a blocking read sleeps until an event arrives;
+ *   - a flip refused for lack of master queues nothing;
  *   - an open holds at most 128 unread events: arming one more fails with
  *     ENOMEM and does not change the screen, for PAGE_FLIP and for
  *     WAIT_VBLANK events alike, and reading makes room again;
- *   - one open's full queue does not stop another open's flips;
+ *   - one open's full queue does not stop another open's events;
  *   - closing an open with unread events discards them.
  *
  * This is a scanout test: never run it while a GPU vendor driver is
@@ -79,13 +80,12 @@ vblank_event(int fd, unsigned long cookie)
 }
 
 static void *
-late_flip(void *arg)
+late_event(void *arg)
 {
-	int *a = arg;	/* fd, fb */
+	int *fd = arg;
 
 	usleep(300000);
-	drmModePageFlip(a[0], crtc, (uint32_t)a[1], DRM_MODE_PAGE_FLIP_EVENT,
-	    (void *)(uintptr_t)0xb10c);
+	vblank_event(*fd, 0xb10c);
 	return (NULL);
 }
 
@@ -100,7 +100,7 @@ main(int argc, char **argv)
 	uint32_t handle[2], pitch, fb[2], w, h, before;
 	uint64_t size;
 	ssize_t n;
-	int a, b, c, i, ok, targ[2];
+	int a, b, c, i, ok;
 
 	a = open(path, O_RDWR | O_CLOEXEC | O_NONBLOCK);
 	b = open(path, O_RDWR | O_CLOEXEC | O_NONBLOCK);
@@ -149,19 +149,20 @@ main(int argc, char **argv)
 	    "A: read returns exactly its one event");
 	CHECK(!readable(a), "A: queue empty after the read");
 
-	/* B may flip A's framebuffer (ids are global); the event is B's. */
+	/* B is not master, so it cannot flip; a vblank event is its own. */
+	errno = 0;
 	CHECK(drmModePageFlip(b, crtc, fb[0], DRM_MODE_PAGE_FLIP_EVENT,
-	    (void *)(uintptr_t)0xb0b) == 0, "B: PAGE_FLIP with event");
+	    NULL) != 0 && errno == EACCES && !readable(b),
+	    "B: a refused flip queues nothing");
+	CHECK(vblank_event(b, 0xb0b) == 0, "B: WAIT_VBLANK with event");
 	CHECK(readable(b) && !readable(a), "only B is readable");
 	n = read(b, ev, sizeof(ev));
-	CHECK(n == (ssize_t)sizeof(ev[0]) && ev[0].user_data == 0xb0b,
-	    "B: read returns its event");
+	CHECK(n == (ssize_t)sizeof(ev[0]) && ev[0].user_data == 0xb0b &&
+	    ev[0].base.type == DRM_EVENT_VBLANK, "B: read returns its event");
 
 	/* --- a blocking read sleeps until an event arrives --- */
 	c = open(path, O_RDWR | O_CLOEXEC);
-	targ[0] = c;
-	targ[1] = (int)fb[1];
-	pthread_create(&thr, NULL, late_flip, targ);
+	pthread_create(&thr, NULL, late_event, &c);
 	n = read(c, ev, sizeof(ev[0]));
 	pthread_join(thr, NULL);
 	CHECK(n == (ssize_t)sizeof(ev[0]) && ev[0].user_data == 0xb10c,
@@ -184,8 +185,7 @@ main(int argc, char **argv)
 	    "A: a WAIT_VBLANK event is ENOMEM too");
 	CHECK(drmModePageFlip(a, crtc, before == fb[0] ? fb[1] : fb[0], 0,
 	    NULL) == 0, "A: a flip without an event still works");
-	CHECK(drmModePageFlip(b, crtc, fb[0], DRM_MODE_PAGE_FLIP_EVENT,
-	    (void *)(uintptr_t)0xb0b) == 0 && readable(b),
+	CHECK(vblank_event(b, 0xb0b) == 0 && readable(b),
 	    "B: unaffected by A's full queue");
 	n = read(b, ev, sizeof(ev));
 	CHECK(n == (ssize_t)sizeof(ev[0]), "B: reads its one event");
@@ -203,14 +203,15 @@ main(int argc, char **argv)
 
 	/* --- close discards unread events --- */
 	for (i = 0; i < QMAX; i++)
-		drmModePageFlip(b, crtc, fb[i & 1], DRM_MODE_PAGE_FLIP_EVENT,
-		    (void *)(uintptr_t)0xdead);
+		vblank_event(b, 0xdead);
+	errno = 0;
+	CHECK(vblank_event(b, 0xdead) != 0 && errno == ENOMEM,
+	    "B: its own queue is full");
 	close(b);
 	b = open(path, O_RDWR | O_CLOEXEC | O_NONBLOCK);
 	CHECK(b >= 0 && !readable(b), "a new open starts with an empty queue");
 	CHECK(!readable(a), "A did not inherit the closed open's events");
-	CHECK(drmModePageFlip(b, crtc, fb[0], DRM_MODE_PAGE_FLIP_EVENT,
-	    NULL) == 0, "the new open has a full quota");
+	CHECK(vblank_event(b, 1) == 0, "the new open has a full quota");
 
 	/* Leave 128 unread events on A and one on B for close to free. */
 	for (i = 0; i < QMAX; i++)

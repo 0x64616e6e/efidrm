@@ -85,6 +85,15 @@ struct efidrm_file {
 	LIST_HEAD(, efidrm_handle) handles;
 	uint32_t	 next_handle;
 
+	/* Master and authentication, under sc->lock (docs/design.md). */
+	LIST_ENTRY(efidrm_file) link;	/* sc->files */
+	pid_t		 pid;		/* the opening process */
+	bool		 was_master;	/* may take master back unprivileged */
+	bool		 authenticated;	/* may use PRIME */
+	bool		 magic_live;	/* magic not yet used to authenticate */
+	uint32_t	 magic;		/* 0 until GET_MAGIC */
+	bool		 universal_planes; /* DRM_CLIENT_CAP_UNIVERSAL_PLANES */
+
 	/* Events armed through this open (docs/flip-events.md). */
 	TAILQ_HEAD(, efidrm_event) events;
 	uint32_t	 event_count;	/* queued + reserved */
@@ -112,7 +121,9 @@ struct efidrm_softc {
 	uint32_t	 open_count;
 	uint32_t	 prime_count;
 	bool		 unload_pending;
-	bool		 universal_planes; /* per-fd later; one client now */
+	LIST_HEAD(, efidrm_file) files;	/* every open */
+	struct efidrm_file *master;	/* the open that may modeset, or NULL */
+	uint32_t	 next_magic;
 
 	/* The one fixed mode and its derived state (step 1). */
 	struct drm_mode_modeinfo mode;
@@ -147,6 +158,9 @@ struct efidrm_softc {
 
 int	efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	    struct thread *td);
+void	efidrm_auth_open(struct efidrm_softc *sc, struct efidrm_file *ef,
+	    struct thread *td);
+void	efidrm_auth_close(struct efidrm_softc *sc, struct efidrm_file *ef);
 int	efidrm_kms_ioctl(struct efidrm_softc *sc, struct efidrm_file *ef,
 	    u_long cmd, caddr_t data);
 void	efidrm_kms_init(struct efidrm_softc *sc);

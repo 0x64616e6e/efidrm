@@ -1,5 +1,5 @@
 PROGS=	efidrm-test efidrm-fbtest efidrm-evtest efidrm-gemtest \
-	efidrm-evqtest efidrm-stress
+	efidrm-evqtest efidrm-authtest efidrm-stress
 MAN=
 CFLAGS+= -I/usr/local/include -I/usr/local/include/libdrm
 LDADD+= -L/usr/local/lib -ldrm

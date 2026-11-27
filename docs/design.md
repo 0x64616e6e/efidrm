@@ -34,6 +34,18 @@ core (`gone_in(16)` upstream).
   client created. See [gem-design.md](gem-design.md).
   PRIME fileops implement `fo_fill_kinfo` for procstat and process core dumps,
   and close saves the softc pointer before freeing the per-fd structure.
+- **One master, DRM-style.** The first open of a device with no master
+  becomes master; only the master may SETCRTC, PAGE_FLIP, set DPMS or
+  the cursor, or AUTH_MAGIC (EACCES otherwise). Reading state, dumb
+  buffers, ADDFB and events are open to every opener. Master can be
+  dropped, and taken (when free) by the process that opened a file that
+  has held it, or by a privileged caller such as seatd; a closing master
+  leaves the device without one and the next open inherits. PRIME needs
+  an authenticated open: the master and privileged openers are
+  authenticated from the start, others through GET_MAGIC and the master's
+  AUTH_MAGIC, which accepts each magic once. `DRM_CLIENT_CAP_UNIVERSAL_PLANES`
+  is per open; without it GETPLANERESOURCES lists no planes, since the
+  only plane is the primary.
 - **Exclusive scanout ownership is a hard safety requirement.** The EFI
   framebuffer address can lie inside a GPU's VRAM BAR. Once a vendor DRM
   driver owns that GPU, the memory is live device state, not an inert
@@ -112,16 +124,24 @@ Capabilities reported by GET_CAP:
 | CRTC_IN_VBLANK_EVENT | 1 | events carry the CRTC object ID (3) |
 | SYNCOBJ, SYNCOBJ_TIMELINE, ASYNC_PAGE_FLIP, ATOMIC_ASYNC_PAGE_FLIP | 0 | |
 
-Client caps: UNIVERSAL_PLANES accepted; ATOMIC refused (EOPNOTSUPP) —
-that refusal is what selects wlroots' legacy path.
+Client caps: UNIVERSAL_PLANES accepted and kept per open; ATOMIC refused
+(EOPNOTSUPP) — that refusal is what selects wlroots' legacy path.
+
+wlroots' startup against this: the backend's open (its own, or the one
+seatd made as root and handed over) is the first and so the master. The
+dumb allocator's lease attempt gets EOPNOTSUPP, so it reopens the node,
+checks `drmIsMaster` on the backend fd — libdrm implements that as
+AUTH_MAGIC of magic 0, which must fail with anything but EACCES for a
+master, hence EINVAL — then GET_MAGIC on the new fd and AUTH_MAGIC on
+the backend fd. Only after that may the allocator's open export its
+buffers through PRIME.
 
 Properties: connector DPMS plus the plane's immutable enum `type=PRIMARY`.
 OBJ_GETPROPERTIES accepts the exact object type and DRM_MODE_OBJECT_ANY;
 wlroots uses both when discovering planes.
 
 Ioctl surface: VERSION, GET_UNIQUE, GET_CAP, SET_CLIENT_CAP,
-SET_MASTER, DROP_MASTER, GET_MAGIC/AUTH_MAGIC (single-client no-ops),
-WAIT_VBLANK; GETRESOURCES, GETCONNECTOR, GETENCODER, GETCRTC,
+SET_MASTER, DROP_MASTER, GET_MAGIC/AUTH_MAGIC, WAIT_VBLANK; GETRESOURCES, GETCONNECTOR, GETENCODER, GETCRTC,
 GETPLANERESOURCES, GETPLANE, SETCRTC, PAGE_FLIP, ADDFB, ADDFB2, RMFB,
 CLOSEFB, GETFB, GETPROPERTY, SETPROPERTY (DPMS only), SETCURSOR (hide
 only); CREATE_DUMB, MAP_DUMB, DESTROY_DUMB, GEM_CLOSE, PRIME_HANDLE_TO_FD,
@@ -173,9 +193,11 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
 - Step-2 simplification: one mutex (`gem_lock`) covers buffers, handle
   tables, fbs and the current scanout, held across the SETCRTC copy.
   Revisit if the copy ever gets long (4K).
-- Still device-global: master/auth (no-ops) and UNIVERSAL_PLANES. A
-  second opener cannot reach another open's buffers by handle or read its
-  events, but it can still SETCRTC/PAGE_FLIP.
+- Session hand-over relies on the previous master closing (or dropping
+  master) before the next compositor modesets. A second compositor that
+  starts while the first still holds the device gets EACCES instead of
+  drawing over it. greetd ends the greeter before starting the session;
+  that path has not been re-run on the lab host since master was added.
 - Buffer memory is wired and charged to no process. Its total is capped
   by `hw.efidrm_buf_max` (default a quarter of RAM; a loader tunable and
   a runtime sysctl); `hw.efidrm_buf_bytes` reports use. The cap is

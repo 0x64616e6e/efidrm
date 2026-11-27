@@ -255,12 +255,20 @@ efidrm_kms_getcrtc(struct efidrm_softc *sc, caddr_t data)
 }
 
 static int
-efidrm_kms_getplaneresources(struct efidrm_softc *sc, caddr_t data)
+efidrm_kms_getplaneresources(struct efidrm_softc *sc, struct efidrm_file *ef,
+    caddr_t data)
 {
 	struct drm_mode_get_plane_res *r = (struct drm_mode_get_plane_res *)data;
 	uint32_t id = EFIDRM_PLANE_ID;
+	bool universal;
 
-	return (copy_u32s(r->plane_id_ptr, &r->count_planes, &id, 1));
+	/* Without UNIVERSAL_PLANES a client is shown overlay planes only,
+	 * and there are none: the one plane is the primary. */
+	mtx_lock(&sc->lock);
+	universal = ef->universal_planes;
+	mtx_unlock(&sc->lock);
+	return (copy_u32s(r->plane_id_ptr, &r->count_planes, &id,
+	    universal ? 1 : 0));
 }
 
 static int
@@ -821,7 +829,7 @@ efidrm_kms_ioctl(struct efidrm_softc *sc, struct efidrm_file *ef, u_long cmd,
 	case DRM_IOCTL_MODE_GETCRTC:
 		return (efidrm_kms_getcrtc(sc, data));
 	case DRM_IOCTL_MODE_GETPLANERESOURCES:
-		return (efidrm_kms_getplaneresources(sc, data));
+		return (efidrm_kms_getplaneresources(sc, ef, data));
 	case DRM_IOCTL_MODE_GETPLANE:
 		return (efidrm_kms_getplane(sc, data));
 	case DRM_IOCTL_MODE_GETPROPERTY:

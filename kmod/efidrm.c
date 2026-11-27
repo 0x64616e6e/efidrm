@@ -76,6 +76,7 @@ efidrm_file_dtor(void *data)
 	struct efidrm_file *ef = data;
 	struct efidrm_softc *sc = ef->sc;
 
+	efidrm_auth_close(sc, ef);
 	efidrm_event_file_close(sc, ef);
 	efidrm_kms_file_close(sc, ef);
 	efidrm_gem_file_close(sc, ef);
@@ -104,9 +105,11 @@ efidrm_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
 	}
 	sc->open_count++;
 	mtx_unlock(&sc->lock);
+	efidrm_auth_open(sc, ef, td);
 
 	error = devfs_set_cdevpriv(ef, efidrm_file_dtor);
 	if (error != 0) {
+		efidrm_auth_close(sc, ef);
 		free(ef, M_DEVBUF);
 		efidrm_open_release(sc);
 	}
@@ -164,6 +167,7 @@ efidrm_load(void)
 	mtx_init(&sc->gem_lock, "efidrm gem", NULL, MTX_DEF);
 	sc->locks_initialized = true;
 	LIST_INIT(&sc->fbs);
+	LIST_INIT(&sc->files);
 	sc->next_fb_id = 100;
 	/* Wired buffer memory: a quarter of RAM unless tuned. */
 	sc->gem_bytes_max = ptoa((uint64_t)physmem) / 4;

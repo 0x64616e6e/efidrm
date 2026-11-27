@@ -446,8 +446,6 @@ pixman, the DRM backend and a foot client:
 - The noop run and the kill repeated on the INVARIANTS + WITNESS kernel:
   nothing in dmesg.
 
-**Not done here.** Master/auth and UNIVERSAL_PLANES are still
-device-global.
 
 ### Per-open, capped event queues — done (2026-11-27)
 
@@ -482,3 +480,55 @@ WITNESS kernel.**
 - πWM `ed50877` with a foot client, `noop` and `seatd` seats: exit 0,
   buffers returned, clean unload.
 - Nothing in dmesg on the debug kernel.
+
+### Master, authentication and per-open UNIVERSAL_PLANES — done (2026-11-27)
+
+SET_MASTER, DROP_MASTER, GET_MAGIC and AUTH_MAGIC were no-ops and the
+UNIVERSAL_PLANES flag lived in the softc, so any second opener in the
+video group could SETCRTC or PAGE_FLIP over the compositor. They now
+follow DRM's rules (design.md, "One master, DRM-style"): the first open
+is master, the display-changing ioctls are the master's alone, PRIME
+needs an open the master has authenticated, and the plane cap is per
+open. Nothing device-global and per-client is left in the softc.
+
+**Found.**
+- libdrm's `drmIsMaster` is AUTH_MAGIC with magic 0 and reads any error
+  but EACCES as "master". wlroots' allocator calls it before
+  authenticating its reopened fd, so a master must answer EINVAL there
+  and a non-master EACCES.
+- `efidrm-gemtest`'s cross-open PRIME import failed unprivileged with
+  EACCES until its second open was authenticated first, as the allocator
+  does. As root it had passed, because privileged openers are
+  authenticated from the start. Auth changes must be tested as a normal
+  video-group user, not only as root.
+- `efidrm-evqtest` had a second, non-master open issue page flips; it
+  now uses WAIT_VBLANK events there and checks that a refused flip queues
+  nothing.
+
+**Verified, same FreeBSD 15.1 UEFI guest, stock kernel and INVARIANTS +
+WITNESS kernel; as root and as an unprivileged video-group user.**
+- `efidrm-authtest` (new): 41 checks as root, 40 unprivileged, PASS —
+  first open is master, a later one gets EACCES for SETCRTC, PAGE_FLIP,
+  DPMS (both property ioctls) and SETCURSOR while the screen keeps the
+  master's framebuffer; PRIME is EACCES before authentication; magics are
+  nonzero, stable and distinct; AUTH_MAGIC is EACCES from a non-master,
+  EINVAL for an unknown or already used magic; drop and retake of master;
+  EBUSY (root) or EACCES (user) for an open that never held it; a new
+  open inherits master once the master has closed; the plane cap is per
+  open, clearable, and rejects value 2.
+- `efidrm-evqtest` 25 checks, `efidrm-gemtest` 39 checks (41 with the
+  hold; the earlier "40" above was the hold run), `efidrm-test`,
+  `efidrm-evtest` 240/240, `efidrm-fbtest`, modetest `-v` and `-p`: PASS.
+- `efidrm-stress`, now also racing SET_MASTER, DROP_MASTER and magic
+  authentication: root and unprivileged runs and a `kill -9` run; buffer
+  bytes 0 and the `devbuf` count unchanged afterwards.
+- πWM `ed50877` with a foot client: as root with the noop seat; as the
+  unprivileged user through seatd (seatd's root open is the master, the
+  allocator's own open is authenticated by magic) and with the noop seat
+  (the user's own open is the master). Exit 0 each time, two buffers
+  while running, none after.
+- Nothing in dmesg on the debug kernel.
+
+**Not verified.** The lab host, and the greetd greeter-to-session
+hand-over: the session's compositor only becomes master if the greeter's
+open is gone by then.

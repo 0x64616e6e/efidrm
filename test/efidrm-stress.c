@@ -4,7 +4,8 @@
  * Copyright (c) 2026 Este Systems
  *
  * efidrm-stress — eight threads race buffer, framebuffer, PRIME, mmap,
- * flip and close operations over one shared open and many private ones,
+ * flip, master and close operations over one shared open and many private
+ * ones,
  * including double destroys, guessed foreign ids and mappings that
  * outlive everything else.  It has no assertions of its own: it passes
  * if the kernel survives, memory returns afterwards (hw.efidrm_buf_bytes
@@ -84,6 +85,20 @@ worker(void *arg)
 
 			if (poll(&pfd, 1, 0) == 1)
 				(void)read(shared_fd, evbuf, sizeof(evbuf));
+		}
+		/* fight over master: the shared open starts with it */
+		switch (rand_r(&seed) % 16) {
+		case 0: drmDropMaster(shared_fd); break;
+		case 1: drmSetMaster(own); break;
+		case 2: drmSetMaster(shared_fd); break;
+		case 3: {
+			drm_magic_t magic;
+
+			if (drmGetMagic(own, &magic) == 0)
+				drmAuthMagic(shared_fd, magic);
+			break;
+		}
+		default: break;
 		}
 		/* guess at other threads' handles and fbs on the shared fd */
 		drmModeDestroyDumbBuffer(shared_fd, 1 + rand_r(&seed) % 64);

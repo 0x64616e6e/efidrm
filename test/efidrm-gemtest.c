@@ -106,6 +106,7 @@ main(int argc, char **argv)
 	struct buf a, b, c;
 	uint32_t *ma, *mb, *mc, *m2, fb_a, fb_c, h2, same, w, h;
 	uint64_t cookie;
+	drm_magic_t magic;
 	size_t i, page = (size_t)getpagesize();
 	void *p;
 	int fd, fd2, prime, zero;
@@ -201,6 +202,10 @@ main(int argc, char **argv)
 	CHECK(drmCloseBufferHandle(fd, same) == 0, "GEM_CLOSE of the import");
 	CHECK(drmModeMapDumbBuffer(fd, b.handle, &cookie) == 0,
 	    "original handle survives the import's GEM_CLOSE");
+	/* PRIME needs an authenticated open: the master vouches for fd2,
+	 * the way wlroots' allocator reopen does. */
+	CHECK(drmGetMagic(fd2, &magic) == 0 && drmAuthMagic(fd, magic) == 0,
+	    "other open: authenticated by the master");
 	CHECK(drmPrimeFDToHandle(fd2, prime, &h2) == 0,
 	    "other open: PRIME import");
 	m2 = buf_map(fd2, h2, b.size, 0);

@@ -55,6 +55,8 @@
 #include <sys/uio.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
+#include <sys/priv.h>
+#include <sys/proc.h>
 
 #include "efidrm.h"
 
@@ -149,8 +151,167 @@ efidrm_ioctl_get_cap(struct efidrm_softc *sc, caddr_t data)
 	return (0);
 }
 
+/* ------------------------------------------------------------------ */
+/* Master and authentication (DRM semantics; docs/design.md)           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A new open.  It becomes master if the device has none, so a lone
+ * compositor needs no ceremony and the next one takes over once the
+ * previous master has closed.  The master and privileged openers are
+ * authenticated from the start; anyone else must be vouched for by the
+ * master (GET_MAGIC, then the master's AUTH_MAGIC).
+ */
+void
+efidrm_auth_open(struct efidrm_softc *sc, struct efidrm_file *ef,
+    struct thread *td)
+{
+	bool privileged = priv_check(td, PRIV_DRIVER) == 0;
+
+	ef->pid = td->td_proc->p_pid;
+	mtx_lock(&sc->lock);
+	LIST_INSERT_HEAD(&sc->files, ef, link);
+	if (sc->master == NULL) {
+		sc->master = ef;
+		ef->was_master = true;
+	}
+	ef->authenticated = privileged || sc->master == ef;
+	mtx_unlock(&sc->lock);
+}
+
+/* The open is going away; a closing master leaves the device without
+ * one.  The picture stays, as it does when its framebuffer goes. */
+void
+efidrm_auth_close(struct efidrm_softc *sc, struct efidrm_file *ef)
+{
+
+	mtx_lock(&sc->lock);
+	LIST_REMOVE(ef, link);
+	if (sc->master == ef)
+		sc->master = NULL;
+	mtx_unlock(&sc->lock);
+}
+
+static bool
+efidrm_is_master(struct efidrm_softc *sc, struct efidrm_file *ef)
+{
+	bool master;
+
+	mtx_lock(&sc->lock);
+	master = sc->master == ef;
+	mtx_unlock(&sc->lock);
+	return (master);
+}
+
+static bool
+efidrm_is_authenticated(struct efidrm_softc *sc, struct efidrm_file *ef)
+{
+	bool auth;
+
+	mtx_lock(&sc->lock);
+	auth = ef->authenticated;
+	mtx_unlock(&sc->lock);
+	return (auth);
+}
+
+/* Who may take or drop master: the process that opened this file if the
+ * file has been master before, or a privileged caller (seatd). */
 static int
-efidrm_ioctl_set_client_cap(struct efidrm_softc *sc, caddr_t data)
+efidrm_master_perm(struct efidrm_softc *sc, struct efidrm_file *ef,
+    struct thread *td)
+{
+	bool own;
+
+	mtx_lock(&sc->lock);
+	own = ef->was_master && ef->pid == td->td_proc->p_pid;
+	mtx_unlock(&sc->lock);
+	if (own || priv_check(td, PRIV_DRIVER) == 0)
+		return (0);
+	return (EACCES);
+}
+
+static int
+efidrm_ioctl_set_master(struct efidrm_softc *sc, struct efidrm_file *ef,
+    struct thread *td)
+{
+	int error;
+
+	error = efidrm_master_perm(sc, ef, td);
+	if (error != 0)
+		return (error);
+	mtx_lock(&sc->lock);
+	if (sc->master == NULL) {
+		sc->master = ef;
+		ef->was_master = true;
+		ef->authenticated = true;
+	} else if (sc->master != ef)
+		error = EBUSY;
+	mtx_unlock(&sc->lock);
+	return (error);
+}
+
+static int
+efidrm_ioctl_drop_master(struct efidrm_softc *sc, struct efidrm_file *ef,
+    struct thread *td)
+{
+	int error;
+
+	error = efidrm_master_perm(sc, ef, td);
+	if (error != 0)
+		return (error);
+	mtx_lock(&sc->lock);
+	if (sc->master == ef)
+		sc->master = NULL;
+	else
+		error = EINVAL;
+	mtx_unlock(&sc->lock);
+	return (error);
+}
+
+static int
+efidrm_ioctl_get_magic(struct efidrm_softc *sc, struct efidrm_file *ef,
+    caddr_t data)
+{
+	struct drm_auth *a = (struct drm_auth *)data;
+
+	mtx_lock(&sc->lock);
+	if (ef->magic == 0) {
+		if (++sc->next_magic == 0)
+			sc->next_magic = 1;
+		ef->magic = sc->next_magic;
+		ef->magic_live = true;
+	}
+	a->magic = ef->magic;
+	mtx_unlock(&sc->lock);
+	return (0);
+}
+
+/* Master only (checked by the caller).  A magic authenticates once;
+ * magic 0 is never valid, which is how libdrm's drmIsMaster() probes:
+ * it expects anything but EACCES from a master. */
+static int
+efidrm_ioctl_auth_magic(struct efidrm_softc *sc, caddr_t data)
+{
+	struct drm_auth *a = (struct drm_auth *)data;
+	struct efidrm_file *f;
+	int error = EINVAL;
+
+	mtx_lock(&sc->lock);
+	LIST_FOREACH(f, &sc->files, link) {
+		if (a->magic != 0 && f->magic_live && f->magic == a->magic) {
+			f->authenticated = true;
+			f->magic_live = false;
+			error = 0;
+			break;
+		}
+	}
+	mtx_unlock(&sc->lock);
+	return (error);
+}
+
+static int
+efidrm_ioctl_set_client_cap(struct efidrm_softc *sc, struct efidrm_file *ef,
+    caddr_t data)
 {
 	struct drm_set_client_cap *cap = (struct drm_set_client_cap *)data;
 
@@ -159,7 +320,7 @@ efidrm_ioctl_set_client_cap(struct efidrm_softc *sc, caddr_t data)
 		if (cap->value > 1)
 			return (EINVAL);
 		mtx_lock(&sc->lock);
-		sc->universal_planes = cap->value == 1;
+		ef->universal_planes = cap->value == 1;
 		mtx_unlock(&sc->lock);
 		return (0);
 	case DRM_CLIENT_CAP_ATOMIC:
@@ -190,20 +351,36 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	case DRM_IOCTL_GET_UNIQUE:
 		return (efidrm_ioctl_get_unique(data));
 	case DRM_IOCTL_GET_MAGIC:
-		((struct drm_auth *)data)->magic = 0;
-		return (0);
+		return (efidrm_ioctl_get_magic(sc, ef, data));
 	case DRM_IOCTL_AUTH_MAGIC:
-		return (0);	/* single-client authentication always succeeds */
+		if (!efidrm_is_master(sc, ef))
+			return (EACCES);
+		return (efidrm_ioctl_auth_magic(sc, data));
 	case DRM_IOCTL_MODE_CREATE_LEASE:
 		return (EOPNOTSUPP);	/* wlroots falls back to plain reopen */
 	case DRM_IOCTL_GET_CAP:
 		return (efidrm_ioctl_get_cap(sc, data));
 	case DRM_IOCTL_SET_CLIENT_CAP:
-		return (efidrm_ioctl_set_client_cap(sc, data));
+		return (efidrm_ioctl_set_client_cap(sc, ef, data));
 	case DRM_IOCTL_SET_MASTER:
+		return (efidrm_ioctl_set_master(sc, ef, td));
 	case DRM_IOCTL_DROP_MASTER:
-		/* Single-client by design; no master tracking. */
-		return (0);
+		return (efidrm_ioctl_drop_master(sc, ef, td));
+	/* What changes the display is the master's alone. */
+	case DRM_IOCTL_MODE_SETCRTC:
+	case DRM_IOCTL_MODE_PAGE_FLIP:
+	case DRM_IOCTL_MODE_SETCURSOR:
+	case DRM_IOCTL_MODE_SETPROPERTY:
+	case DRM_IOCTL_MODE_OBJ_SETPROPERTY:
+		if (!efidrm_is_master(sc, ef))
+			return (EACCES);
+		return (efidrm_kms_ioctl(sc, ef, cmd, data));
+	/* Sharing buffers needs the master's say-so. */
+	case DRM_IOCTL_PRIME_HANDLE_TO_FD:
+	case DRM_IOCTL_PRIME_FD_TO_HANDLE:
+		if (!efidrm_is_authenticated(sc, ef))
+			return (EACCES);
+		return (efidrm_gem_ioctl(sc, ef, cmd, data, td));
 	case DRM_IOCTL_MODE_GETRESOURCES:
 	case DRM_IOCTL_MODE_GETCONNECTOR:
 	case DRM_IOCTL_MODE_GETENCODER:
@@ -211,25 +388,18 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	case DRM_IOCTL_MODE_GETPLANERESOURCES:
 	case DRM_IOCTL_MODE_GETPLANE:
 	case DRM_IOCTL_MODE_GETPROPERTY:
-	case DRM_IOCTL_MODE_SETPROPERTY:
 	case DRM_IOCTL_MODE_OBJ_GETPROPERTIES:
-	case DRM_IOCTL_MODE_OBJ_SETPROPERTY:
 	case DRM_IOCTL_MODE_ADDFB:
 	case DRM_IOCTL_MODE_ADDFB2:
 	case DRM_IOCTL_MODE_RMFB:
 	case DRM_IOCTL_MODE_GETFB:
-	case DRM_IOCTL_MODE_SETCRTC:
-	case DRM_IOCTL_MODE_SETCURSOR:
 	case DRM_IOCTL_MODE_CLOSEFB:
-	case DRM_IOCTL_MODE_PAGE_FLIP:
 	case DRM_IOCTL_WAIT_VBLANK:
 		return (efidrm_kms_ioctl(sc, ef, cmd, data));
 	case DRM_IOCTL_MODE_CREATE_DUMB:
 	case DRM_IOCTL_MODE_MAP_DUMB:
 	case DRM_IOCTL_MODE_DESTROY_DUMB:
 	case DRM_IOCTL_GEM_CLOSE:
-	case DRM_IOCTL_PRIME_HANDLE_TO_FD:
-	case DRM_IOCTL_PRIME_FD_TO_HANDLE:
 		return (efidrm_gem_ioctl(sc, ef, cmd, data, td));
 	default:
 		break;

@@ -46,7 +46,7 @@ kernel, and libdrm for the test client (`pkg install libdrm`).
 
 ```sh
 make -C kmod              # builds kmod/efidrm.ko
-make -C test              # builds test/efidrm-{test,fbtest,evtest,evqtest,gemtest,stress}
+make -C test              # builds test/efidrm-{test,fbtest,evtest,evqtest,gemtest,authtest,stress}
 make -C test/modetest     # builds test/modetest/modetest (vendored from libdrm)
 make -C test/card0fixture # harmless card0-name reservation for guard testing
 ```
@@ -63,6 +63,7 @@ dmesg | tail                    # EFI framebuffer and /dev/dri/card0 ready
 ./test/efidrm-evtest /dev/dri/card0   # 240 flips through libdrm's event handler
 ./test/efidrm-evqtest /dev/dri/card0  # per-open queues and the 128-event cap
 ./test/efidrm-gemtest /dev/dri/card0  # buffer lifetime, per-open handles
+./test/efidrm-authtest /dev/dri/card0 # master, magic auth, per-open plane cap
 ./test/efidrm-stress /dev/dri/card0 30  # racing clients; then check the sysctl
 sysctl hw.efidrm_buf_bytes            # must be 0 with no client running
 ./test/modetest/modetest -M efidrm -c -e -p
@@ -84,7 +85,11 @@ mappings outlive their handle and their fd, that handles cannot be
 over-dropped or used from another open, and that close reclaims
 framebuffers; `efidrm-gemtest /dev/dri/card0 10` then holds its mappings
 for ten seconds so `kldunload efidrm` can be run underneath them.
-efidrm-stress races eight threads over shared and private opens; it is
+Only one open is DRM master and only it may change the display: start a
+second compositor while the first still runs and it is refused with
+EACCES. Root is authenticated and may take master at will, so run
+efidrm-authtest (and anything else touching PRIME) as an ordinary
+video-group user as well as root. efidrm-stress races eight threads over shared and private opens; it is
 most useful on an INVARIANTS/WITNESS kernel (which needs a matching
 `zfs.ko` on a ZFS root). Buffer memory is wired and capped by
 `hw.efidrm_buf_max`, by default a quarter of RAM. The same driver and πWM were also
@@ -166,7 +171,7 @@ retrying a panicking loader configuration.
 ```
 kmod/efidrm_abi.h    the vendored DRM uapi + layout constraints (read first)
 kmod/efidrm.c        module glue, cdev, per-open state, EFI fb probe, WC mapping
-kmod/efidrm_ioctl.c  ioctl dispatch (identity surface)
+kmod/efidrm_ioctl.c  ioctl dispatch, identity surface, master and auth
 kmod/efidrm_kms.c    mode objects, ADDFB*, SETCRTC, PAGE_FLIP, vblank
 kmod/efidrm_gem.c    VM-object dumb buffers, per-open handles, d_mmap_single,
                      PRIME
@@ -176,7 +181,8 @@ test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
 test/efidrm-evtest.c 240-flip poll/event ABI regression test
 test/efidrm-evqtest.c per-open event queue and cap regression test
 test/efidrm-gemtest.c buffer lifetime and per-open handle regression test
-test/efidrm-stress.c multi-threaded buffer/flip/close stress test
+test/efidrm-authtest.c master, authentication and plane-cap regression test
+test/efidrm-stress.c multi-threaded buffer/flip/master/close stress test
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)
 test/card0fixture/   name-only kmod for the safe EBUSY/cleanup test
 tools/lab-boot.sh    lab boot installer and backup-based rollback
