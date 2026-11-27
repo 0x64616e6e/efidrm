@@ -590,3 +590,19 @@ could hold a page busy at the wrong moment.
 **Lesson.** A hang with no console output was written off as "the test
 ran the machine out of memory" without checking `/var/crash`. Look there
 after every unexplained hang, and keep `dumpdev` set in test guests.
+
+### Local rebuild of `1068eb3`; bhyve blocked by firmware VT-x (2026-11-27)
+
+The updated module, all eight test clients, modetest and the card0 fixture
+build successfully on the PIWM host against `/usr/src/sys`. The resulting
+`kmod/efidrm.ko` has SHA-256
+`e2633d367c18f3258a6f5f01b5e6dd3e800d1ff86eaff2bc23834eec96184667`.
+The prepared `/tmp/efidrm-bhyve/disk.raw` guest is present, but bhyve exits
+with `vm_openf: No such file or directory` because `/dev/vmm` is absent.
+Loading `vmm.ko` logs `vmx_modinit: VMX operation disabled by BIOS` and leaves
+`hw.vmm.vmx.initialized=0`; the CPU's boot-time `Features2` does include VMX.
+This requires enabling Intel VT-x in firmware, not another bhyve retry.
+
+No guest test ran in this attempt. The host's loaded efidrm module, graphical
+session and boot configuration were not changed. Host replacement remains
+unscheduled until the bhyve regression and πWM hand-off tests pass locally.
