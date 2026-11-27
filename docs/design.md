@@ -26,6 +26,12 @@ core (`gone_in(16)` upstream).
   holding a GEM reference; FD_TO_HANDLE returns the existing handle with a
   reference paired by GEM_CLOSE. This supports wlroots' buffer hand-off
   without Linux dma-buf, drm2, or LinuxKPI. Other devices' fds are refused.
+  It is also the only way a buffer crosses opens: handles are per open.
+- **Buffers are VM objects; handles and framebuffers belong to an open.**
+  Userspace maps a buffer's `vm_object` through `d_mmap_single`, so a
+  mapping holds its own reference and cannot outlive the pages. Per-open
+  state hangs off devfs cdevpriv; its destructor reclaims everything the
+  client created. See [gem-design.md](gem-design.md).
   PRIME fileops implement `fo_fill_kinfo` for procstat and process core dumps,
   and close saves the softc pointer before freeing the per-fd structure.
 - **Exclusive scanout ownership is a hard safety requirement.** The EFI
@@ -145,11 +151,13 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
   live VRAM and caused two amdgpu resets. The load guard prevents the
   known collision but cannot prevent a later vendor-driver load; keeping
   amdgpu disabled and an eventual boot-time ownership policy are required.
-- Module lifetime: cdev and PRIME fds are counted. D_TRACKCLOSE is required
-  so d_close runs for every close, not just the last one. MOD_UNLOAD
+- Module lifetime: cdev opens and PRIME fds are counted. The open count
+  lives in the cdevpriv destructor, which runs once per open. MOD_UNLOAD
   returns EBUSY while either count is nonzero; after the counts reach zero,
   unload_pending rejects racing new opens before teardown. PRIME fds refer
-  to GEM and the softc. `fget` on FreeBSD 15.1 also requires a valid
+  to GEM and the softc. Userspace mappings are not counted and need not
+  be: they reference VM objects, not module memory, and survive unload.
+  `fget` on FreeBSD 15.1 also requires a valid
   cap_rights_t pointer (NULL caused the PRIME-test page-fault panic).
 - ABI exactness: struct drift changes ioctl numbers (size is encoded in
   the command). Pinned by _Static_asserts in efidrm_abi.h, measured
@@ -162,10 +170,16 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
   not real timing.
 - 32-bit compat (COMPAT_FREEBSD32): not implemented; nothing 32-bit
   drives this.
-- Step-2 simplification: one mutex (`gem_lock`) covers buffers, fbs and
-  the current scanout, held across the SETCRTC copy. Correct for the
-  single-client design; revisit if the copy ever gets long (4K) or
-  clients multiply.
+- Step-2 simplification: one mutex (`gem_lock`) covers buffers, handle
+  tables, fbs and the current scanout, held across the SETCRTC copy.
+  Revisit if the copy ever gets long (4K).
+- Still device-global: the event queue, master/auth (no-ops) and
+  UNIVERSAL_PLANES. A second opener cannot reach another open's buffers
+  by handle any more, but it can still SETCRTC/PAGE_FLIP and read events.
+- Buffer memory is wired and charged to no process. Its total is capped
+  by `hw.efidrm_buf_max` (default a quarter of RAM; a loader tunable and
+  a runtime sysctl); `hw.efidrm_buf_bytes` reports use. The cap is
+  device-wide, not per client. The event queue is still unbounded.
 
 ## Steps
 

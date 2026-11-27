@@ -46,15 +46,37 @@ struct efidrm_fb {
 	uint32_t	mask_reserved;
 };
 
-/* A dumb buffer (docs/gem-design.md). */
+struct efidrm_softc;
+struct vm_object;
+
+/*
+ * A dumb buffer (docs/gem-design.md).  The pages belong to a VM object;
+ * userspace maps that object (d_mmap_single), so a mapping keeps the pages
+ * alive on its own and never outlives them.  refs counts the driver's own
+ * users: handles, framebuffers, the current scanout and PRIME fds.
+ */
 struct efidrm_gem {
-	uint32_t	 handle;
-	uint32_t	 refs;		/* handle + fb + PRIME/import references */
+	uint32_t	 refs;		/* under gem_lock */
 	uint32_t	 width, height, bpp, pitch;
 	uint64_t	 size;		/* page-rounded */
-	void		*va;		/* contigmalloc: kernel address */
-	vm_paddr_t	 pa;		/* physical address, for d_mmap */
-	LIST_ENTRY(efidrm_gem) link;
+	struct vm_object *obj;		/* backing pages; one reference is ours */
+	void		*va;		/* wired kernel mapping of obj */
+};
+
+/* A per-open name for a buffer.  refs counts CREATE_DUMB plus imports of
+ * the same buffer into this open; GEM_CLOSE/DESTROY_DUMB drop one each. */
+struct efidrm_handle {
+	uint32_t	 handle;
+	uint32_t	 refs;
+	struct efidrm_gem *gem;		/* holds one gem reference */
+	LIST_ENTRY(efidrm_handle) link;
+};
+
+/* Per-open state (devfs cdevpriv).  Lists are under sc->gem_lock. */
+struct efidrm_file {
+	struct efidrm_softc *sc;
+	LIST_HEAD(, efidrm_handle) handles;
+	uint32_t	 next_handle;
 };
 
 /* A KMS framebuffer: a view of a gem buffer. */
@@ -64,6 +86,7 @@ struct efidrm_fb_obj {
 	uint32_t	 format;	/* DRM_FORMAT_* */
 	uint32_t	 bpp, depth;	/* for GETFB */
 	struct efidrm_gem *gem;
+	struct efidrm_file *owner;	/* removed when this open closes */
 	LIST_ENTRY(efidrm_fb_obj) link;
 };
 
@@ -90,8 +113,8 @@ struct efidrm_softc {
 	/* Scanout and buffers (step 2). */
 	void		*fb_va;		/* WC mapping of the real fb */
 	struct mtx	 gem_lock;
-	LIST_HEAD(, efidrm_gem) gems;
-	uint32_t	 next_handle;
+	uint64_t	 gem_bytes;	/* wired buffer memory in use */
+	uint64_t	 gem_bytes_max;	/* cap on it (hw.efidrm_buf_max) */
 	LIST_HEAD(, efidrm_fb_obj) fbs;
 	uint32_t	 next_fb_id;
 	struct efidrm_fb_obj *cur_fb;	/* on screen, holds a ref */
@@ -113,15 +136,19 @@ struct efidrm_softc {
 
 int	efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	    struct thread *td);
-int	efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data);
+int	efidrm_kms_ioctl(struct efidrm_softc *sc, struct efidrm_file *ef,
+	    u_long cmd, caddr_t data);
 void	efidrm_kms_init(struct efidrm_softc *sc);
-int	efidrm_gem_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data,
-	    struct thread *td);
-int	efidrm_gem_mmap(struct cdev *dev, vm_ooffset_t offset,
-	    vm_paddr_t *paddr, int prot, vm_memattr_t *memattr);
-void	efidrm_gem_unload(struct efidrm_softc *sc);
-struct efidrm_gem *efidrm_gem_lookup(struct efidrm_softc *sc,
-	    uint32_t handle);
+void	efidrm_kms_file_close(struct efidrm_softc *sc, struct efidrm_file *ef);
+int	efidrm_gem_ioctl(struct efidrm_softc *sc, struct efidrm_file *ef,
+	    u_long cmd, caddr_t data, struct thread *td);
+int	efidrm_gem_mmap_single(struct cdev *dev, vm_ooffset_t *offset,
+	    vm_size_t size, struct vm_object **object, int nprot);
+void	efidrm_gem_file_close(struct efidrm_softc *sc, struct efidrm_file *ef);
+struct efidrm_gem *efidrm_gem_get(struct efidrm_softc *sc,
+	    struct efidrm_file *ef, uint32_t handle);
+uint32_t efidrm_gem_handle_locked(struct efidrm_softc *sc,
+	    struct efidrm_file *ef, struct efidrm_gem *g);
 void	efidrm_gem_ref(struct efidrm_gem *g);
 void	efidrm_gem_unref(struct efidrm_softc *sc, struct efidrm_gem *g);
 void	efidrm_scanout(struct efidrm_softc *sc, struct efidrm_fb_obj *fb);

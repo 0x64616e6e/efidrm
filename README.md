@@ -46,7 +46,7 @@ kernel, and libdrm for the test client (`pkg install libdrm`).
 
 ```sh
 make -C kmod              # builds kmod/efidrm.ko
-make -C test              # builds test/efidrm-test and test/efidrm-fbtest
+make -C test              # builds test/efidrm-{test,fbtest,evtest,gemtest,stress}
 make -C test/modetest     # builds test/modetest/modetest (vendored from libdrm)
 make -C test/card0fixture # harmless card0-name reservation for guard testing
 ```
@@ -61,6 +61,9 @@ doas kldload /home/dann/code/efidrm/kmod/efidrm.ko
 dmesg | tail                    # EFI framebuffer and /dev/dri/card0 ready
 ./test/efidrm-test /dev/dri/card0
 ./test/efidrm-evtest /dev/dri/card0   # run repeatedly: close must drop old events
+./test/efidrm-gemtest /dev/dri/card0  # buffer lifetime, per-open handles
+./test/efidrm-stress /dev/dri/card0 30  # racing clients; then check the sysctl
+sysctl hw.efidrm_buf_bytes            # must be 0 with no client running
 ./test/modetest/modetest -M efidrm -c -e -p
 ./test/modetest/modetest -M efidrm -s 1@3:1024x768@XR24
 ./test/modetest/modetest -M efidrm -s 1@3:1024x768@XR24 -v
@@ -75,7 +78,15 @@ modetest's `-v` test requires the `@XR24` format suffix and animates with
 immediate flip completion (there is no physical vblank to pace it).
 efidrm-fbtest reads visible-mode pixels back through /dev/mem and measures
 copy time. Its bounds are `height × pitch`, not the firmware's potentially
-larger reserved framebuffer allocation. The same driver and πWM were also
+larger reserved framebuffer allocation. efidrm-gemtest checks that
+mappings outlive their handle and their fd, that handles cannot be
+over-dropped or used from another open, and that close reclaims
+framebuffers; `efidrm-gemtest /dev/dri/card0 10` then holds its mappings
+for ten seconds so `kldunload efidrm` can be run underneath them.
+efidrm-stress races eight threads over shared and private opens; it is
+most useful on an INVARIANTS/WITNESS kernel (which needs a matching
+`zfs.ko` on a ZFS root). Buffer memory is wired and capped by
+`hw.efidrm_buf_max`, by default a quarter of RAM. The same driver and πWM were also
 verified in an isolated FreeBSD 15.1 UEFI bhyve guest at 1920×1080.
 
 ## Safe card0-collision test
@@ -153,14 +164,17 @@ retrying a panicking loader configuration.
 
 ```
 kmod/efidrm_abi.h    the vendored DRM uapi + layout constraints (read first)
-kmod/efidrm.c        module glue, cdev, EFI fb probe, WC mapping
+kmod/efidrm.c        module glue, cdev, per-open state, EFI fb probe, WC mapping
 kmod/efidrm_ioctl.c  ioctl dispatch (identity surface)
 kmod/efidrm_kms.c    mode objects, ADDFB*, SETCRTC, PAGE_FLIP, vblank
-kmod/efidrm_gem.c    dumb buffers, handle table, d_mmap
+kmod/efidrm_gem.c    VM-object dumb buffers, per-open handles, d_mmap_single,
+                     PRIME
 kmod/efidrm_event.c  event queue, read, poll/select readiness
 test/efidrm-test.c   libdrm startup/ABI smoke test
 test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
 test/efidrm-evtest.c 240-flip poll/event ABI regression test
+test/efidrm-gemtest.c buffer lifetime and per-open handle regression test
+test/efidrm-stress.c multi-threaded buffer/flip/close stress test
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)
 test/card0fixture/   name-only kmod for the safe EBUSY/cleanup test
 tools/lab-boot.sh    lab boot installer and backup-based rollback

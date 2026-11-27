@@ -45,6 +45,7 @@
 #include <sys/systm.h>
 #include <sys/conf.h>
 #include <sys/uio.h>
+#include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/malloc.h>
 #include <sys/libkern.h>
@@ -469,18 +470,14 @@ efidrm_scanout(struct efidrm_softc *sc, struct efidrm_fb_obj *fb)
 }
 
 static int
-efidrm_fb_create(struct efidrm_softc *sc, uint32_t handle, uint32_t width,
-    uint32_t height, uint32_t pitch, uint32_t format, uint32_t bpp,
-    uint32_t depth, uint32_t *fb_id_out)
+efidrm_fb_create(struct efidrm_softc *sc, struct efidrm_file *ef,
+    uint32_t handle, uint32_t width, uint32_t height, uint32_t pitch,
+    uint32_t format, uint32_t bpp, uint32_t depth, uint32_t *fb_id_out)
 {
 	struct efidrm_gem *g;
 	struct efidrm_fb_obj *f;
 
-	mtx_lock(&sc->gem_lock);
-	g = efidrm_gem_lookup(sc, handle);
-	if (g != NULL)
-		efidrm_gem_ref(g);
-	mtx_unlock(&sc->gem_lock);
+	g = efidrm_gem_get(sc, ef, handle);	/* the fb's reference */
 	if (g == NULL)
 		return (ENOENT);
 
@@ -498,6 +495,7 @@ efidrm_fb_create(struct efidrm_softc *sc, uint32_t handle, uint32_t width,
 	f->bpp = bpp;
 	f->depth = depth;
 	f->gem = g;
+	f->owner = ef;
 
 	mtx_lock(&sc->gem_lock);
 	f->fb_id = sc->next_fb_id++;
@@ -509,7 +507,8 @@ efidrm_fb_create(struct efidrm_softc *sc, uint32_t handle, uint32_t width,
 }
 
 static int
-efidrm_kms_addfb(struct efidrm_softc *sc, caddr_t data)
+efidrm_kms_addfb(struct efidrm_softc *sc, struct efidrm_file *ef,
+    caddr_t data)
 {
 	struct drm_mode_fb_cmd *c = (struct drm_mode_fb_cmd *)data;
 	uint32_t format;
@@ -522,12 +521,13 @@ efidrm_kms_addfb(struct efidrm_softc *sc, caddr_t data)
 	else
 		return (EINVAL);
 
-	return (efidrm_fb_create(sc, c->handle, c->width, c->height,
+	return (efidrm_fb_create(sc, ef, c->handle, c->width, c->height,
 	    c->pitch, format, c->bpp, c->depth, &c->fb_id));
 }
 
 static int
-efidrm_kms_addfb2(struct efidrm_softc *sc, caddr_t data)
+efidrm_kms_addfb2(struct efidrm_softc *sc, struct efidrm_file *ef,
+    caddr_t data)
 {
 	struct drm_mode_fb_cmd2 *c = (struct drm_mode_fb_cmd2 *)data;
 	uint32_t format = c->pixel_format;
@@ -560,39 +560,70 @@ efidrm_kms_addfb2(struct efidrm_softc *sc, caddr_t data)
 		return (EINVAL);
 	}
 
-	return (efidrm_fb_create(sc, c->handles[0], c->width, c->height,
+	return (efidrm_fb_create(sc, ef, c->handles[0], c->width, c->height,
 	    c->pitches[0], format, bpp, depth, &c->fb_id));
 }
 
-static int
-efidrm_kms_rmfb(struct efidrm_softc *sc, caddr_t data)
+/* Unlink a framebuffer and drop its references.  Called with gem_lock
+ * held; returns with it released (freeing a buffer may sleep). */
+static void
+efidrm_fb_destroy_unlock(struct efidrm_softc *sc, struct efidrm_fb_obj *f)
 {
-	uint32_t fb_id = *(uint32_t *)data;
-	struct efidrm_fb_obj *f;
 	bool was_cur = false;
 
-	mtx_lock(&sc->gem_lock);
-	f = efidrm_fb_lookup(sc, fb_id);
-	if (f != NULL) {
-		LIST_REMOVE(f, link);
-		if (sc->cur_fb == f) {
-			sc->cur_fb = NULL;	/* the picture stays */
-			was_cur = true;
-		}
+	mtx_assert(&sc->gem_lock, MA_OWNED);
+	LIST_REMOVE(f, link);
+	if (sc->cur_fb == f) {
+		sc->cur_fb = NULL;	/* the picture stays */
+		was_cur = true;
 	}
 	mtx_unlock(&sc->gem_lock);
-	if (f == NULL)
-		return (ENOENT);
 
 	efidrm_gem_unref(sc, f->gem);		/* the fb's reference */
 	if (was_cur)
 		efidrm_gem_unref(sc, f->gem);	/* cur_fb's reference */
 	free(f, M_DEVBUF);
-	return (0);
 }
 
 static int
-efidrm_kms_getfb(struct efidrm_softc *sc, caddr_t data)
+efidrm_kms_rmfb(struct efidrm_softc *sc, struct efidrm_file *ef, caddr_t data)
+{
+	uint32_t fb_id = *(uint32_t *)data;
+	struct efidrm_fb_obj *f;
+
+	mtx_lock(&sc->gem_lock);
+	f = efidrm_fb_lookup(sc, fb_id);
+	/* Only the open that created a framebuffer may remove it. */
+	if (f == NULL || f->owner != ef) {
+		mtx_unlock(&sc->gem_lock);
+		return (ENOENT);
+	}
+	efidrm_fb_destroy_unlock(sc, f);
+	return (0);
+}
+
+/* The open is going away: remove every framebuffer it created. */
+void
+efidrm_kms_file_close(struct efidrm_softc *sc, struct efidrm_file *ef)
+{
+	struct efidrm_fb_obj *f;
+
+	for (;;) {
+		mtx_lock(&sc->gem_lock);
+		LIST_FOREACH(f, &sc->fbs, link) {
+			if (f->owner == ef)
+				break;
+		}
+		if (f == NULL) {
+			mtx_unlock(&sc->gem_lock);
+			return;
+		}
+		efidrm_fb_destroy_unlock(sc, f);
+	}
+}
+
+static int
+efidrm_kms_getfb(struct efidrm_softc *sc, struct efidrm_file *ef, caddr_t data)
 {
 	struct drm_mode_fb_cmd *c = (struct drm_mode_fb_cmd *)data;
 	struct efidrm_fb_obj *f;
@@ -608,7 +639,9 @@ efidrm_kms_getfb(struct efidrm_softc *sc, caddr_t data)
 		c->pitch = f->pitch;
 		c->bpp = f->bpp;
 		c->depth = f->depth;
-		c->handle = f->gem->handle;
+		/* The caller's own name for the buffer, or 0 if it has
+		 * none: handles are per open and are not minted here. */
+		c->handle = efidrm_gem_handle_locked(sc, ef, f->gem);
 	}
 	mtx_unlock(&sc->gem_lock);
 	return (error);
@@ -748,7 +781,8 @@ efidrm_kms_wait_vblank(struct efidrm_softc *sc, caddr_t data)
 /* ------------------------------------------------------------------ */
 
 int
-efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data)
+efidrm_kms_ioctl(struct efidrm_softc *sc, struct efidrm_file *ef, u_long cmd,
+    caddr_t data)
 {
 
 	if (!sc->fb_valid)
@@ -776,19 +810,19 @@ efidrm_kms_ioctl(struct efidrm_softc *sc, u_long cmd, caddr_t data)
 	case DRM_IOCTL_MODE_OBJ_SETPROPERTY:
 		return (efidrm_kms_obj_setproperty(sc, data));
 	case DRM_IOCTL_MODE_ADDFB:
-		return (efidrm_kms_addfb(sc, data));
+		return (efidrm_kms_addfb(sc, ef, data));
 	case DRM_IOCTL_MODE_ADDFB2:
-		return (efidrm_kms_addfb2(sc, data));
+		return (efidrm_kms_addfb2(sc, ef, data));
 	case DRM_IOCTL_MODE_RMFB:
-		return (efidrm_kms_rmfb(sc, data));
+		return (efidrm_kms_rmfb(sc, ef, data));
 	case DRM_IOCTL_MODE_GETFB:
-		return (efidrm_kms_getfb(sc, data));
+		return (efidrm_kms_getfb(sc, ef, data));
 	case DRM_IOCTL_MODE_SETCRTC:
 		return (efidrm_kms_setcrtc(sc, data));
 	case DRM_IOCTL_MODE_SETCURSOR:
 		return (efidrm_kms_setcursor(sc, data));
 	case DRM_IOCTL_MODE_CLOSEFB:
-		return (efidrm_kms_rmfb(sc, data));
+		return (efidrm_kms_rmfb(sc, ef, data));
 	case DRM_IOCTL_MODE_PAGE_FLIP:
 		return (efidrm_kms_page_flip(sc, data));
 	case DRM_IOCTL_WAIT_VBLANK:

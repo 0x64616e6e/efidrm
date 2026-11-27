@@ -53,6 +53,7 @@
 #include <sys/systm.h>
 #include <sys/conf.h>
 #include <sys/uio.h>
+#include <sys/lock.h>
 #include <sys/mutex.h>
 
 #include "efidrm.h"
@@ -175,6 +176,13 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
     struct thread *td)
 {
 	struct efidrm_softc *sc = dev->si_drv1;
+	struct efidrm_file *ef;
+	int error;
+
+	/* The per-open state: handles and framebuffers belong to it. */
+	error = devfs_get_cdevpriv((void **)&ef);
+	if (error != 0)
+		return (error);
 
 	switch (cmd) {
 	case DRM_IOCTL_VERSION:
@@ -215,14 +223,14 @@ efidrm_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	case DRM_IOCTL_MODE_CLOSEFB:
 	case DRM_IOCTL_MODE_PAGE_FLIP:
 	case DRM_IOCTL_WAIT_VBLANK:
-		return (efidrm_kms_ioctl(sc, cmd, data));
+		return (efidrm_kms_ioctl(sc, ef, cmd, data));
 	case DRM_IOCTL_MODE_CREATE_DUMB:
 	case DRM_IOCTL_MODE_MAP_DUMB:
 	case DRM_IOCTL_MODE_DESTROY_DUMB:
 	case DRM_IOCTL_GEM_CLOSE:
 	case DRM_IOCTL_PRIME_HANDLE_TO_FD:
 	case DRM_IOCTL_PRIME_FD_TO_HANDLE:
-		return (efidrm_gem_ioctl(sc, cmd, data, td));
+		return (efidrm_gem_ioctl(sc, ef, cmd, data, td));
 	default:
 		break;
 	}

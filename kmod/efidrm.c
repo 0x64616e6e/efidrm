@@ -38,6 +38,7 @@
 #include <sys/kernel.h>
 #include <sys/systm.h>
 #include <sys/malloc.h>
+#include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/conf.h>
 #include <sys/uio.h>
@@ -51,45 +52,74 @@
 
 static struct efidrm_softc efidrm_softc;
 
-static int
-efidrm_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
+/* Undo one open: the last one also discards the event queue, whose
+ * cookies belong to the closing client (modetest crashed on a stale one). */
+static void
+efidrm_open_release(struct efidrm_softc *sc)
 {
-	struct efidrm_softc *sc = dev->si_drv1;
-
-	mtx_lock(&sc->lock);
-	if (sc->unload_pending) {
-		mtx_unlock(&sc->lock);
-		return (EBUSY);
-	}
-	sc->open_count++;
-	mtx_unlock(&sc->lock);
-	return (0);
-}
-
-static int
-efidrm_close(struct cdev *dev, int fflag, int devtype, struct thread *td)
-{
-	struct efidrm_softc *sc = dev->si_drv1;
 
 	mtx_lock(&sc->lock);
 	sc->open_count--;
 	if (sc->open_count == 0)
-		/* Event cookies belong to the closing client.  Never let the
-		 * next opener receive its pointers (modetest crashed on this). */
 		efidrm_event_drain_locked(sc);
 	mtx_unlock(&sc->lock);
-	return (0);
+}
+
+/*
+ * cdevpriv destructor: runs exactly once per open, when the last reference
+ * to the open file goes away (not per close(2) of a dup'd descriptor).
+ * Everything the client created is reclaimed here, so a crashed compositor
+ * leaks nothing.  Buffers that are still mmap'd or held by a PRIME fd
+ * survive through their own references.
+ */
+static void
+efidrm_file_dtor(void *data)
+{
+	struct efidrm_file *ef = data;
+	struct efidrm_softc *sc = ef->sc;
+
+	efidrm_kms_file_close(sc, ef);
+	efidrm_gem_file_close(sc, ef);
+	free(ef, M_DEVBUF);
+	efidrm_open_release(sc);
+}
+
+static int
+efidrm_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
+{
+	struct efidrm_softc *sc = dev->si_drv1;
+	struct efidrm_file *ef;
+	int error;
+
+	ef = malloc(sizeof(*ef), M_DEVBUF, M_WAITOK | M_ZERO);
+	ef->sc = sc;
+	LIST_INIT(&ef->handles);
+	ef->next_handle = 1;
+
+	mtx_lock(&sc->lock);
+	if (sc->unload_pending) {
+		mtx_unlock(&sc->lock);
+		free(ef, M_DEVBUF);
+		return (EBUSY);
+	}
+	sc->open_count++;
+	mtx_unlock(&sc->lock);
+
+	error = devfs_set_cdevpriv(ef, efidrm_file_dtor);
+	if (error != 0) {
+		free(ef, M_DEVBUF);
+		efidrm_open_release(sc);
+	}
+	return (error);
 }
 
 static struct cdevsw efidrm_cdevsw = {
 	.d_version = D_VERSION_04,
-	.d_flags = D_TRACKCLOSE,
 	.d_open = efidrm_open,
-	.d_close = efidrm_close,
 	.d_read = efidrm_event_read,
 	.d_ioctl = efidrm_ioctl,
 	.d_poll = efidrm_event_poll,
-	.d_mmap = efidrm_gem_mmap,
+	.d_mmap_single = efidrm_gem_mmap_single,
 	.d_name = "efidrm",
 };
 
@@ -133,11 +163,11 @@ efidrm_load(void)
 	mtx_init(&sc->lock, "efidrm", NULL, MTX_DEF);
 	mtx_init(&sc->gem_lock, "efidrm gem", NULL, MTX_DEF);
 	sc->locks_initialized = true;
-	LIST_INIT(&sc->gems);
 	LIST_INIT(&sc->fbs);
 	TAILQ_INIT(&sc->events);
-	sc->next_handle = 1;
 	sc->next_fb_id = 100;
+	/* Wired buffer memory: a quarter of RAM unless tuned. */
+	sc->gem_bytes_max = ptoa((uint64_t)physmem) / 4;
 
 	/*
 	 * Safety guard (PLAN.md, step 3 incident): if card0 is already
@@ -187,6 +217,12 @@ efidrm_load(void)
 	SYSCTL_ADD_U64(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
 	    "efidrm_fb_size", CTLFLAG_RD, &sc->fb.size, 0,
 	    "EFI framebuffer size in bytes");
+	SYSCTL_ADD_U64(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_buf_bytes", CTLFLAG_RD, &sc->gem_bytes, 0,
+	    "Wired dumb-buffer memory in use, bytes");
+	SYSCTL_ADD_U64(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_buf_max", CTLFLAG_RWTUN, &sc->gem_bytes_max, 0,
+	    "Limit on wired dumb-buffer memory, bytes");
 
 	printf("efidrm: /dev/%s ready (native EFI KMS)\n",
 	    devtoname(sc->dev));
@@ -225,7 +261,12 @@ efidrm_unload(void)
 	}
 	if (sc->locks_initialized) {
 		efidrm_event_unload(sc);
-		efidrm_gem_unload(sc);
+		/* Every open and PRIME fd is gone, and their destructors
+		 * released all framebuffers and buffers. */
+		KASSERT(LIST_EMPTY(&sc->fbs) && sc->cur_fb == NULL,
+		    ("efidrm: framebuffers survive the last close"));
+		KASSERT(sc->gem_bytes == 0,
+		    ("efidrm: buffers survive the last close"));
 	}
 	if (sc->fb_va != NULL) {
 		pmap_unmapdev(sc->fb_va, sc->fb.size);

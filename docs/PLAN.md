@@ -358,3 +358,75 @@ Verified over SSH and VNC:
   after seatd exits are expected and are not an efidrm failure.
 - The fixed πWM was installed on the host and its real shutdown also produced
   no new `piwm.core` or kernel dump.
+
+### VM-object buffers and per-open handles — done (2026-11-27)
+
+A code review found three faults in the step-2 buffer design, all reachable
+by any video-group member:
+
+- **mmap use-after-free.** `d_mmap` handed out physical addresses of
+  `contigmalloc` memory and nothing tied a mapping to the buffer. mmap,
+  then DESTROY_DUMB (or close, or kldunload), left the process with
+  read/write access to freed kernel pages.
+- **Handle over-drop.** DESTROY_DUMB/GEM_CLOSE decremented the buffer's
+  one shared refcount, and the handle stayed valid while any reference
+  remained. A second DESTROY_DUMB took the framebuffer's reference and
+  the next flip copied freed memory. Lookup and unref were also two
+  separate critical sections.
+- **No reclaim on close.** Buffers and framebuffers sat in device-global
+  tables until unload; a crashed compositor leaked every buffer.
+
+Buffers are now swap-backed VM objects mapped and wired into the kernel
+map, handed to userspace by `d_mmap_single`. Handles live in per-open
+state (devfs cdevpriv) with their own reference counts, framebuffers have
+an owning open, and the cdevpriv destructor reclaims both. `d_close` and
+`D_TRACKCLOSE` are gone; the destructor carries the open count. New
+buffers are zero-filled (`contigmalloc` without `M_ZERO` had exposed stale
+kernel memory). Design: [gem-design.md](gem-design.md).
+
+**Found.**
+- `vm/vm_pager.h` needs `vm/vm_page.h` first on 15.1.
+- `devfs_get_cdevpriv` works inside `d_mmap_single`, which is what lets
+  the mmap cookie stay `handle << 32` with per-open handles.
+
+- A debug kernel only boots with a ZFS module built to match: the
+  release `zfs.ko` panics an INVARIANTS kernel in `zthr_procedure`
+  ("owns no locks"). Build it with `make MODULES_OVERRIDE=zfs modules`
+  in the kernel build directory.
+- `mtx_assert` needs `sys/lock.h` once INVARIANTS is on; the release
+  build hides the missing include.
+- **Buffer memory needed a cap.** The first stress run hung a 4 GiB guest
+  without a panic: a long-lived open that never destroys its buffers
+  wired 2.3 GiB in three seconds. Nothing leaked (it all returned on
+  exit), but nothing bounded it either. Total wired buffer memory is now
+  limited to `hw.efidrm_buf_max` (default a quarter of RAM, tunable);
+  CREATE_DUMB fails with ENOMEM beyond it and `hw.efidrm_buf_bytes`
+  reports the current use.
+
+**Verified, FreeBSD 15.1-RELEASE UEFI guest (QEMU/KVM, 1280×800), no GPU
+driver.** Not re-run here: πWM/wlroots and the lab host.
+- `efidrm-gemtest` (new): 40 checks PASS — zero fill, mmap bounds,
+  mapping intact after DESTROY_DUMB and after the last close, second
+  DESTROY_DUMB is ENOENT, SETCRTC from a framebuffer whose handle is
+  gone, foreign handles/RMFB refused from another open, same-open and
+  cross-open PRIME import, close removes the open's framebuffers.
+- `efidrm-gemtest /dev/dri/card0 N` with `kldunload efidrm` during the
+  hold: unload succeeds and all three mappings stay readable and
+  writable.
+- `efidrm-stress` (new) for 30 s: about 12,300 iterations, the cap was
+  reached (peak 1,056,768,000 of 1,059,478,528 bytes), and afterwards
+  `hw.efidrm_buf_bytes` was 0 and the wired-page and `devbuf` counts
+  were back at their starting values. A second run killed with SIGKILL
+  after five seconds also returned everything.
+- All of the above on a GENERIC + INVARIANTS + WITNESS + DIAGNOSTIC
+  kernel with the module built against it: no lock-order reversal,
+  sleep-with-mutex or assertion report, and the unload KASSERTs
+  (no framebuffers, zero buffer bytes) held.
+- Regressions on the stock kernel: `efidrm-test` PASS; `efidrm-evtest`
+  240/240 four times, once holding PRIME fds while `kldunload` was
+  refused with EBUSY; `efidrm-fbtest` red/blank/red PASS; modetest `-v`
+  animation at about 6 kHz; card0-collision fixture still refuses the
+  load and recovers.
+
+**Not done here.** The event queue, master/auth and UNIVERSAL_PLANES are
+still device-global, and the event queue is unbounded.

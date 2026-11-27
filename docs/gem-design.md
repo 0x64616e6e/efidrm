@@ -1,94 +1,109 @@
-# GEM design: dumb buffers, handle table, mmap
+# GEM design: dumb buffers, per-open handles, mmap
 
-Step 2's memory design. The constraint set: no drm2, no LinuxKPI, and
-the buffer must be reachable three ways — userspace CPU (mmap), kernel
-CPU (the SETCRTC copy), and the scanout copy's source (same kernel CPU).
+The memory design. The constraint set: no drm2, no LinuxKPI, and the
+buffer must be reachable three ways — userspace CPU (mmap), kernel CPU
+(the SETCRTC copy), and the scanout copy's source (same kernel CPU) —
+without any of them being able to outlive the pages.
 
-## Backing: contigmalloc, one kernel address, one physical address
+## Backing: one VM object per buffer
 
-Each dumb buffer is `contigmalloc`'d: wired, physically contiguous RAM.
-That gives both addresses the driver needs with no further mapping:
+Each dumb buffer is an anonymous swap-backed `vm_object`
+(`vm_pager_allocate(OBJT_SWAP, ...)`), mapped into `kernel_map` and wired
+there (`vm_map_find` + `vm_map_wire`, the same shape as `shm_map()` in
+`kern/uipc_shm.c`):
 
-- `buf->va` — kernel virtual address, used directly as the memcpy
-  source in SETCRTC and as the fill target for DPMS blanking;
-- `buf->pa` — physical address, handed to userspace page faults (below).
+- `gem->obj` — the object; the driver holds one reference, the kernel
+  map entry another, and every userspace mapping one of its own;
+- `gem->va` — the wired kernel address, the memcpy source for scanout.
+  Wired pages never fault, so the copy is safe under `gem_lock`.
+
+Pages are zero-filled by the pager (a new buffer never exposes stale
+kernel memory) and need not be physically contiguous, so large modes do
+not depend on finding 8–33 MB of contiguous RAM.
 
 Userspace maps the buffer cacheable (normal RAM — it is the *shadow*;
 the WC mapping of the real firmware framebuffer is kernel-only, set up
-in `efidrm.c` with `pmap_mapdev_attr`). This is deliberate: WC in
-userspace is slow to write and buys nothing for a shadow.
+in `efidrm.c` with `pmap_mapdev_attr`).
 
-Known limit: `contigmalloc` can fail for large buffers under
-fragmentation (a 2560×1440×4 shadow is 14 MB). Fine at the 1024×768
-test size and usually fine at 1440p on a fresh boot. The documented
-upgrade if it ever bites: one `vm_object` per buffer, returned from
-`d_mmap_single` (the VM then enforces `obj->size` itself and pages need
-not be contiguous), with a `vmap` for the kernel-side copy. Not built;
-the handle table and cookie scheme below are unchanged by it.
+**Limit.** The pages are wired and no process is charged for them, so the
+driver bounds their total: CREATE_DUMB fails with ENOMEM once
+`hw.efidrm_buf_bytes` would pass `hw.efidrm_buf_max` (default a quarter
+of RAM). Memory that only a userspace mapping still holds is no longer
+wired and no longer counted.
 
-## Handle table
+**Lifetime.** `gem->refs` counts the driver's users: handles,
+framebuffers, the current scanout and PRIME fds. At zero the driver
+removes its kernel mapping and drops its object reference. A process
+that still has the buffer mmap'd keeps the object — now ordinary
+anonymous memory — through the mapping's own reference. DESTROY_DUMB,
+close(2) and kldunload therefore cannot pull pages out from under a
+mapping. (The first design used `contigmalloc` and a per-fault `d_mmap`
+that returned physical addresses; nothing tied a mapping to the buffer,
+so a client could keep writing pages after they were freed.)
 
-A single global table (mutex-protected), handles are small increasing
-integers starting at 1, never reused within a module load. DRM handles
-are properly per-file; efidrm is single-client by design (one
-compositor, via seatd), so a global table is sufficient and is what
-`d_mmap` can reach (it gets the cdev, not the fd). The per-fd upgrade,
-if multi-client ever matters: handles become per-open references to
-globally-registered buffer objects — the table below already separates
-the object (`struct efidrm_gem`) from its handle.
+## Per-open handles
+
+Each open of the cdev has a `struct efidrm_file`, attached with
+`devfs_set_cdevpriv`. It owns a private handle table: small increasing
+integers starting at 1, never reused within that open. A handle is a
+name for a buffer, with its own count:
 
 ```c
-struct efidrm_gem {
+struct efidrm_handle {
 	uint32_t	 handle;
-	uint32_t	 refs;		/* handle + fb + PRIME/import references */
-	uint32_t	 width, height, bpp, pitch;
-	uint64_t	 size;		/* page-rounded */
-	void		*va;		/* contigmalloc */
-	vm_paddr_t	 pa;
-	LIST_ENTRY(...)	 link;
+	uint32_t	 refs;	/* CREATE_DUMB + imports into this open */
+	struct efidrm_gem *gem;	/* holds one gem reference */
 };
 ```
 
-`refs` starts at 1 (the handle). Each ADDFB takes a reference;
-RMFB/CLOSEFB drops it; DESTROY_DUMB drops the original handle's reference.
-PRIME export takes one reference for its passable fd; import takes another
-paired by GEM_CLOSE, even when it returns the same numeric handle. The
-buffer is freed when refs reach 0 — so a framebuffer stays valid after its
-creator's handle is destroyed, matching DRM semantics. These are native
-same-device PRIME references, not Linux dma-buf objects.
+CREATE_DUMB makes a handle with `refs = 1`. PRIME import into an open
+that already names the buffer returns the same handle and adds one;
+into another open it creates a new handle there. DESTROY_DUMB and
+GEM_CLOSE drop one, and the last removes the handle and releases its
+single gem reference. Lookup and removal happen in one critical section.
+A client can therefore only drop references it acquired: a second
+DESTROY_DUMB is ENOENT and cannot eat a framebuffer's reference. (Linux
+does not count imports — one GEM_CLOSE closes the handle — which is why
+wlroots counts them itself; counting here is the lenient superset.)
+
+A handle from one open means nothing in another: MAP_DUMB, mmap, ADDFB,
+PRIME export and DESTROY_DUMB all resolve it in the caller's table.
+Sharing a buffer between opens goes through a PRIME fd, as in DRM.
+
+The cdevpriv destructor runs once per open, when the last reference to
+the open file goes away. It removes the open's framebuffers and handles,
+so a crashed compositor leaks nothing. It also carries the open count
+that MOD_UNLOAD checks, replacing `d_close`/`D_TRACKCLOSE`.
 
 ## Offset cookies and the mmap path
 
 `MAP_DUMB` returns `cookie = (uint64_t)handle << 32`. Userspace mmaps
-with that offset. FreeBSD's device pager calls the driver's `d_mmap`
-**per page fault** with the exact page offset
-(`old_dev_pager_fault`, device_pager.c:414 → `csw->d_mmap(dev, offset,
-&paddr, prot, &memattr)` at line 439), so every fault is validated
-individually:
+with that offset, plus an optional page-aligned offset into the buffer.
+`d_mmap_single` runs once per mmap(2) in the context of the open file,
+so `devfs_get_cdevpriv` gives it the caller's handle table:
 
 ```
 handle = offset >> 32;  off = offset & 0xffffffff;
-buf = lookup(handle);   if (!buf || off >= buf->size) return EINVAL;
-*paddr = buf->pa + off;  return 0;
+gem = lookup(file, handle);
+if (!gem || off + size > gem->size) return EINVAL;
+vm_object_reference(gem->obj);  *object = gem->obj;  *offset = off;
 ```
 
-An mmap that runs past the buffer faults with an error (SIGBUS to the
-process) instead of mapping whatever physical memory follows — the
-bounds check the classic once-per-mmap `d_mmap` cannot do.
-
-Why not `d_mmap_single`: it returns a `vm_object` and the VM enforces
-the object size, which is cleaner, but it needs a per-buffer
-`vm_object` and a `vmap` for kernel access — more machinery than
-contigmalloc + per-page validation for the same guarantee. It is the
-documented upgrade path (above), not the step-2 choice.
+The VM then maps the object itself: it enforces the bounds on every
+fault and the mapping holds its reference until munmap or exit. The
+driver keeps no per-mapping state and has no `d_mmap`.
 
 ## Framebuffers
 
 `struct efidrm_fb_obj { uint32_t fb_id, width, height, pitch, format;
-struct efidrm_gem *gem; }` — ids from a counter starting at 100 (clear
-of the fixed object ids 1–4). ADDFB/ADDFB2 validate: handle exists,
-width/height ≤ the mode's, pitch ≥ width×bpp/8 and ≤ the buffer's,
-format ∈ the plane's list (XRGB8888, ARGB8888). SETCRTC validates the
+struct efidrm_gem *gem; struct efidrm_file *owner; }` — ids from a counter starting at 100 (clear
+of the fixed object ids 1–4). ADDFB/ADDFB2 validate: the handle exists in the
+caller's open, width/height ≤ the buffer's, pitch equals the buffer's,
+format is XRGB8888, ARGB8888 or RGB565. A framebuffer id is global (any
+open may scan it out or GETFB it) but the framebuffer belongs to the open
+that created it: only that open may RMFB/CLOSEFB it, and it is removed
+when that open closes. GETFB reports the caller's own handle for the
+buffer, or 0. SETCRTC validates the
 CRTC id and the mode (must equal the fixed mode), then copies:
 
 - per-row `memcpy` from `gem->va` to the WC mapping when pitches
@@ -100,4 +115,4 @@ CRTC id and the mode (must equal the fixed mode), then copies:
 
 GETCRTC reports the current `fb_id` (0 when blank). The scanned-out
 pixels live in the real framebuffer, so RMFB/DESTROY_DUMB of the
-on-screen fb never disturbs the picture — only the next SETCRTC does.
+on-screen fb, or its owner closing, never disturbs the picture — only the next SETCRTC does.
