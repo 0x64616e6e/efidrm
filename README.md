@@ -6,13 +6,14 @@ UEFI machine with **no GPU vendor driver, no drm-kmod, no LinuxKPI, no
 linuxulator, and no drm2** (the in-base DRM core deprecated with
 `gone_in(16)`).
 
-Status: **step 5 verified on the lab host** — a clean boot loads efidrm,
-starts seatd and greetd, and reaches an authenticated πWM desktop through
-wlroots' legacy KMS interface, pixman, and the dumb allocator. amdgpu and
-Linuxulator stay unloaded. The event, animation, pixel-readback, unload,
-and card0-collision tests also pass. See [docs/design.md](docs/design.md),
-[docs/gem-design.md](docs/gem-design.md), and
-[docs/flip-events.md](docs/flip-events.md).
+Status: **post-step-5 hardening verified on the lab host** — a temporary boot
+environment loaded the VM-object buffer, per-open event queue, and DRM master
+implementation at 1920x1080, passed the full root/unprivileged regression
+suite, and reached an authenticated πWM desktop through greetd. The validated
+BE is now the default; the previous BE remains available for recovery. amdgpu
+and Linuxulator stay unloaded. See [docs/PLAN.md](docs/PLAN.md),
+[docs/design.md](docs/design.md), [docs/gem-design.md](docs/gem-design.md),
+and [docs/flip-events.md](docs/flip-events.md).
 
 ## Development
 

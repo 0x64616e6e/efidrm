@@ -624,3 +624,28 @@ No reboot or runtime test has happened yet. Before reboot,
 `doas bectl activate -T` cancels the temporary selection. A failed test boot
 can be followed by a normal boot of `default`; successful validation and an
 explicit persistent activation are required before promotion.
+
+### Temporary-BE host validation — passed and promoted (2026-11-28)
+
+The temporary boot loaded the new module at 1920x1080. A detached root harness
+stopped the graphical session and ran the regression suite, then restarted
+greetd. The following passed on the physical host:
+
+- root and unprivileged `efidrm-test`, `efidrm-evtest` (240 events each),
+  `efidrm-evqtest`, `efidrm-gemtest` and `efidrm-authtest`;
+- root and unprivileged 30-second stress runs (14,298 and 14,286 iterations)
+  and fault-load runs (971 and 65 buffers freed under fault load);
+- pixel red/blank/red readback (1.15 ms average full-frame copy), modetest
+  object discovery and 1920x1080 `@XR24` animation;
+- unload with three live GEM mappings, safe card0-collision refusal and
+  recovery, and a final smoke test.
+
+`hw.efidrm_buf_bytes` returned to 0 with no client running. `/var/crash`
+contained no new dump. The graphical-session restart was initially described
+as a host reboot, but `kern.boottime` remained 2026-11-27 23:30:31 throughout;
+the kernel did not reboot. greetd started after the suite at 23:37:12 and a
+subsequent real user login reached πWM, completing the hand-off check.
+
+`bectl activate efidrm-1068eb3` then promoted the validated BE. It now shows
+`NR`; the previous `default` BE and `pre-piwm` remain unmodified recovery
+choices. No module was copied into the previous BE.
