@@ -604,5 +604,23 @@ Loading `vmm.ko` logs `vmx_modinit: VMX operation disabled by BIOS` and leaves
 This requires enabling Intel VT-x in firmware, not another bhyve retry.
 
 No guest test ran in this attempt. The host's loaded efidrm module, graphical
-session and boot configuration were not changed. Host replacement remains
-unscheduled until the bhyve regression and πWM hand-off tests pass locally.
+session and boot configuration were not changed. No host replacement had been
+scheduled at this point.
+
+### Temporary-BE host validation — staged (2026-11-27)
+
+With local bhyve blocked by firmware, the validation order changed to an
+isolated host boot environment. `efidrm-1068eb3` was created from the working
+`default` BE and only its `/boot/modules/efidrm.ko` was replaced with the local
+build (`e2633d367c18f3258a6f5f01b5e6dd3e800d1ff86eaff2bc23834eec96184667`).
+Both BEs have the same PIWM kernel
+(`014b91ffd5a1d2022ed74956b5c26fb85565cc4d107f38f47a32246141f7e9e6`).
+The active BE's module remains
+`348131466ff2c4610cc1cae9cee0ae3e6f64db07b8d6839d7ddcdd9e0621b545`.
+
+`bectl activate -t efidrm-1068eb3` armed exactly one test boot. `bectl list`
+shows `default` as `NR` and the test BE as `T`; `pre-piwm` remains available.
+No reboot or runtime test has happened yet. Before reboot,
+`doas bectl activate -T` cancels the temporary selection. A failed test boot
+can be followed by a normal boot of `default`; successful validation and an
+explicit persistent activation are required before promotion.
