@@ -404,7 +404,7 @@ kernel memory). Design: [gem-design.md](gem-design.md).
   reports the current use.
 
 **Verified, FreeBSD 15.1-RELEASE UEFI guest (QEMU/KVM, 1280×800), no GPU
-driver.** Not re-run here: πWM/wlroots and the lab host.
+driver.** πWM follows below; the lab host has not been re-run.
 - `efidrm-gemtest` (new): 40 checks PASS — zero fill, mmap bounds,
   mapping intact after DESTROY_DUMB and after the last close, second
   DESTROY_DUMB is ENOENT, SETCRTC from a framebuffer whose handle is
@@ -427,6 +427,24 @@ driver.** Not re-run here: πWM/wlroots and the lab host.
   refused with EBUSY; `efidrm-fbtest` red/blank/red PASS; modetest `-v`
   animation at about 6 kHz; card0-collision fixture still refuses the
   load and recovers.
+
+**πWM on the new buffers, same guest (2026-11-27).** πWM `ed50877`
+(0.1.15 plus the efidrm session changes) built with `-Dwerror=true`
+against the packaged wlroots 0.20.2 and run on `/dev/dri/card0` with
+pixman, the DRM backend and a foot client:
+- legacy interface, lease fallback to plain reopen, dumb allocator, two
+  1280×800 buffers (`hw.efidrm_buf_bytes` 8,192,000 while running), exit
+  status 0, and 0 bytes afterwards. This is the path where the allocator's
+  second open exports a buffer and the backend's open imports it, which
+  now yields a handle private to the importing open.
+- A `/dev/mem` dump of the firmware framebuffer taken during the session
+  shows the desktop, the foot window and its text: real pixels, not only
+  a clean log.
+- Both `LIBSEAT_BACKEND=noop` (the efidrm session default) and `seatd`.
+- `kill -9` of πWM mid-session: buffer bytes back to 0 and `kldunload`
+  succeeds, with no reboot or manual cleanup.
+- The noop run and the kill repeated on the INVARIANTS + WITNESS kernel:
+  nothing in dmesg.
 
 **Not done here.** The event queue, master/auth and UNIVERSAL_PLANES are
 still device-global, and the event queue is unbounded.
