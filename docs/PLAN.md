@@ -446,5 +446,39 @@ pixman, the DRM backend and a foot client:
 - The noop run and the kill repeated on the INVARIANTS + WITNESS kernel:
   nothing in dmesg.
 
-**Not done here.** The event queue, master/auth and UNIVERSAL_PLANES are
-still device-global, and the event queue is unbounded.
+**Not done here.** Master/auth and UNIVERSAL_PLANES are still
+device-global.
+
+### Per-open, capped event queues — done (2026-11-27)
+
+The event queue was the last per-client state on the device, and it had no
+bound: a client that armed flip events and never read them grew kernel
+memory without limit. Each open now has its own queue. PAGE_FLIP and
+WAIT_VBLANK queue on the calling open, `read`/`poll` see only that open's
+events, and the cdevpriv destructor frees what is unread. A queue holds at
+most 128 events; the slot (and the event's memory) is reserved before the
+flip, so the 129th fails with ENOMEM and the screen is not touched.
+Contract: [flip-events.md](flip-events.md).
+
+**Found and fixed.** The blocking `read` path re-locked `lock` after
+`msleep` had already returned with it held — a recursion on a
+non-recursive mutex. No client had hit it because wlroots, modetest and
+the tests all poll before reading. `efidrm-evqtest` now does a blocking
+read.
+
+**Verified, same FreeBSD 15.1 UEFI guest, stock kernel and INVARIANTS +
+WITNESS kernel.**
+- `efidrm-evqtest` (new): 23 checks PASS — events reach only the arming
+  open, blocking read wakes on a flip from another thread, 128 accepted
+  and the 129th ENOMEM with the current framebuffer unchanged,
+  WAIT_VBLANK events share the cap, flips without an event and other
+  opens are unaffected, one read returns all 128 in order, close discards
+  unread events and a new open starts empty.
+- `efidrm-stress` now arms events on shared and private opens and reads
+  the shared queue only occasionally: 20 s and a `kill -9` run, `devbuf`
+  allocation count identical before and after (5654), buffer bytes 0.
+- `efidrm-evtest` 240/240 (three runs on the stock kernel), `efidrm-test`,
+  `efidrm-gemtest`, `efidrm-fbtest`, modetest `-v` animation: PASS.
+- πWM `ed50877` with a foot client, `noop` and `seatd` seats: exit 0,
+  buffers returned, clean unload.
+- Nothing in dmesg on the debug kernel.

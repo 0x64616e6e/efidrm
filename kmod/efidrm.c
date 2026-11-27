@@ -52,16 +52,13 @@
 
 static struct efidrm_softc efidrm_softc;
 
-/* Undo one open: the last one also discards the event queue, whose
- * cookies belong to the closing client (modetest crashed on a stale one). */
+/* Undo one open. */
 static void
 efidrm_open_release(struct efidrm_softc *sc)
 {
 
 	mtx_lock(&sc->lock);
 	sc->open_count--;
-	if (sc->open_count == 0)
-		efidrm_event_drain_locked(sc);
 	mtx_unlock(&sc->lock);
 }
 
@@ -69,7 +66,8 @@ efidrm_open_release(struct efidrm_softc *sc)
  * cdevpriv destructor: runs exactly once per open, when the last reference
  * to the open file goes away (not per close(2) of a dup'd descriptor).
  * Everything the client created is reclaimed here, so a crashed compositor
- * leaks nothing.  Buffers that are still mmap'd or held by a PRIME fd
+ * leaks nothing, and its unread events (whose cookies are its pointers)
+ * die with it.  Buffers that are still mmap'd or held by a PRIME fd
  * survive through their own references.
  */
 static void
@@ -78,6 +76,7 @@ efidrm_file_dtor(void *data)
 	struct efidrm_file *ef = data;
 	struct efidrm_softc *sc = ef->sc;
 
+	efidrm_event_file_close(sc, ef);
 	efidrm_kms_file_close(sc, ef);
 	efidrm_gem_file_close(sc, ef);
 	free(ef, M_DEVBUF);
@@ -95,6 +94,7 @@ efidrm_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
 	ef->sc = sc;
 	LIST_INIT(&ef->handles);
 	ef->next_handle = 1;
+	TAILQ_INIT(&ef->events);
 
 	mtx_lock(&sc->lock);
 	if (sc->unload_pending) {
@@ -164,7 +164,6 @@ efidrm_load(void)
 	mtx_init(&sc->gem_lock, "efidrm gem", NULL, MTX_DEF);
 	sc->locks_initialized = true;
 	LIST_INIT(&sc->fbs);
-	TAILQ_INIT(&sc->events);
 	sc->next_fb_id = 100;
 	/* Wired buffer memory: a quarter of RAM unless tuned. */
 	sc->gem_bytes_max = ptoa((uint64_t)physmem) / 4;
@@ -260,7 +259,6 @@ efidrm_unload(void)
 		sc->sysctl_initialized = false;
 	}
 	if (sc->locks_initialized) {
-		efidrm_event_unload(sc);
 		/* Every open and PRIME fd is gone, and their destructors
 		 * released all framebuffers and buffers. */
 		KASSERT(LIST_EMPTY(&sc->fbs) && sc->cur_fb == NULL,

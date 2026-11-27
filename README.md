@@ -46,7 +46,7 @@ kernel, and libdrm for the test client (`pkg install libdrm`).
 
 ```sh
 make -C kmod              # builds kmod/efidrm.ko
-make -C test              # builds test/efidrm-{test,fbtest,evtest,gemtest,stress}
+make -C test              # builds test/efidrm-{test,fbtest,evtest,evqtest,gemtest,stress}
 make -C test/modetest     # builds test/modetest/modetest (vendored from libdrm)
 make -C test/card0fixture # harmless card0-name reservation for guard testing
 ```
@@ -60,7 +60,8 @@ Object IDs are connector 1, encoder 2 and CRTC 3.
 doas kldload /home/dann/code/efidrm/kmod/efidrm.ko
 dmesg | tail                    # EFI framebuffer and /dev/dri/card0 ready
 ./test/efidrm-test /dev/dri/card0
-./test/efidrm-evtest /dev/dri/card0   # run repeatedly: close must drop old events
+./test/efidrm-evtest /dev/dri/card0   # 240 flips through libdrm's event handler
+./test/efidrm-evqtest /dev/dri/card0  # per-open queues and the 128-event cap
 ./test/efidrm-gemtest /dev/dri/card0  # buffer lifetime, per-open handles
 ./test/efidrm-stress /dev/dri/card0 30  # racing clients; then check the sysctl
 sysctl hw.efidrm_buf_bytes            # must be 0 with no client running
@@ -169,10 +170,11 @@ kmod/efidrm_ioctl.c  ioctl dispatch (identity surface)
 kmod/efidrm_kms.c    mode objects, ADDFB*, SETCRTC, PAGE_FLIP, vblank
 kmod/efidrm_gem.c    VM-object dumb buffers, per-open handles, d_mmap_single,
                      PRIME
-kmod/efidrm_event.c  event queue, read, poll/select readiness
+kmod/efidrm_event.c  per-open event queues, read, poll/select readiness
 test/efidrm-test.c   libdrm startup/ABI smoke test
 test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
 test/efidrm-evtest.c 240-flip poll/event ABI regression test
+test/efidrm-evqtest.c per-open event queue and cap regression test
 test/efidrm-gemtest.c buffer lifetime and per-open handle regression test
 test/efidrm-stress.c multi-threaded buffer/flip/close stress test
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)

@@ -14,6 +14,7 @@ test/efidrm-fbtest
 test/efidrm-evtest
 test/efidrm-gemtest
 test/efidrm-stress
+test/efidrm-evqtest
 test/card0fixture/machine
 test/card0fixture/x86
 test/card0fixture/i386

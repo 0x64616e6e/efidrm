@@ -63,11 +63,19 @@ struct drm_event_vblank {
 - Events are **queued**, never delivered synchronously. Queueing during
   the PAGE_FLIP ioctl is fine: wlroots only reads after the ioctl
   returns, and its pending state is already set by then.
-- A queued event belongs to the client that armed it. efidrm has one
-  device queue for its single-client design and drains it on last close
-  while holding `lock`; otherwise the next process can receive an old
-  pointer and crash in libdrm's callback. This was found and fixed during
-  live revalidation. Multi-client support requires per-open queues.
+- A queued event belongs to the open that armed it. Each open has its
+  own queue (in its devfs cdevpriv state): PAGE_FLIP and WAIT_VBLANK
+  queue on the calling open, `read`/`poll` see only that open's events,
+  and closing the open frees what it left unread. The first design had
+  one device queue, and the next process could receive an old pointer
+  and crash in libdrm's callback; draining on last close fixed that for
+  one client only.
+- A queue holds at most 128 events (`EFIDRM_EVENT_MAX`: 4096 bytes, the
+  event space Linux gives a DRM file). The slot is reserved before the
+  flip is performed, so arming one more event fails with `ENOMEM` and
+  leaves the screen unchanged; a flip without the event flag is not
+  affected, and reading makes room again. wlroots reads each event
+  before arming the next flip and never comes near the limit.
 - `poll()` reports `POLLIN` exactly when the queue is non-empty; `read()`
   drains one or more whole events (libdrm's buffer walk tolerates several
   per read). Empty queue: block, or `EAGAIN` under `O_NONBLOCK`.

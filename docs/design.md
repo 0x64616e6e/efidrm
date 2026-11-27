@@ -135,10 +135,10 @@ VRR (property absent), modifiers, SETPLANE, DIRTYFB.
 Event readiness returns `POLLIN|POLLRDNORM`: wlroots uses `poll(2)`, while
 modetest uses `select(2)`, whose FreeBSD read-set mask excludes bare
 `POLLIN`. Events carry monotonic timestamps, an increasing fake sequence,
-the CRTC object ID, and the exact caller cookie. The queue is per-device
-for the single-client design and is drained under `lock` on last close:
-a cookie from one process must never reach its next opener. Multi-client
-support would require per-open queues. See flip-events.md.
+the CRTC object ID, and the exact caller cookie. Queues are per open and capped
+at 128 unread events (ENOMEM beyond that, before any side effect); an
+open's unread events are freed when it closes, so a cookie never reaches
+another client. See flip-events.md.
 
 ## Error conventions
 
@@ -173,13 +173,13 @@ EOPNOTSUPP = known and deliberately refused (ATOMIC client cap).
 - Step-2 simplification: one mutex (`gem_lock`) covers buffers, handle
   tables, fbs and the current scanout, held across the SETCRTC copy.
   Revisit if the copy ever gets long (4K).
-- Still device-global: the event queue, master/auth (no-ops) and
-  UNIVERSAL_PLANES. A second opener cannot reach another open's buffers
-  by handle any more, but it can still SETCRTC/PAGE_FLIP and read events.
+- Still device-global: master/auth (no-ops) and UNIVERSAL_PLANES. A
+  second opener cannot reach another open's buffers by handle or read its
+  events, but it can still SETCRTC/PAGE_FLIP.
 - Buffer memory is wired and charged to no process. Its total is capped
   by `hw.efidrm_buf_max` (default a quarter of RAM; a loader tunable and
   a runtime sysctl); `hw.efidrm_buf_bytes` reports use. The cap is
-  device-wide, not per client. The event queue is still unbounded.
+  device-wide, not per client.
 
 ## Steps
 

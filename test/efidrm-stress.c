@@ -19,6 +19,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -69,9 +70,20 @@ worker(void *arg)
 		}
 		if (fb != 0) {
 			if (rand_r(&seed) & 1)
-				drmModePageFlip(fd, crtc, fb, 0, NULL);
+				drmModePageFlip(fd, crtc, fb,
+				    (rand_r(&seed) & 1) ? DRM_MODE_PAGE_FLIP_EVENT : 0,
+				    NULL);
 			else
 				drmModeSetCrtc(fd, crtc, fb, 0, 0, NULL, 0, NULL);
+		}
+		if ((rand_r(&seed) % 8) == 0) {
+			/* drain whatever the shared open has queued (ENOMEM
+			 * flips are expected in between) */
+			char evbuf[4096];
+			struct pollfd pfd = { .fd = shared_fd, .events = POLLIN };
+
+			if (poll(&pfd, 1, 0) == 1)
+				(void)read(shared_fd, evbuf, sizeof(evbuf));
 		}
 		/* guess at other threads' handles and fbs on the shared fd */
 		drmModeDestroyDumbBuffer(shared_fd, 1 + rand_r(&seed) % 64);
@@ -126,7 +138,7 @@ main(int argc, char **argv)
 	int i, secs = argc > 2 ? atoi(argv[2]) : 10;
 
 	path = argc > 1 ? argv[1] : "/dev/dri/card0";
-	shared_fd = open(path, O_RDWR | O_CLOEXEC);
+	shared_fd = open(path, O_RDWR | O_CLOEXEC | O_NONBLOCK);
 	if (shared_fd < 0) { perror(path); return (1); }
 	res = drmModeGetResources(shared_fd);
 	conn = drmModeGetConnector(shared_fd, res->connectors[0]);

@@ -704,11 +704,14 @@ efidrm_kms_setcursor(struct efidrm_softc *sc, caddr_t data)
 /* ------------------------------------------------------------------ */
 
 static int
-efidrm_kms_page_flip(struct efidrm_softc *sc, caddr_t data)
+efidrm_kms_page_flip(struct efidrm_softc *sc, struct efidrm_file *ef,
+    caddr_t data)
 {
 	struct drm_mode_crtc_page_flip *f =
 	    (struct drm_mode_crtc_page_flip *)data;
 	struct efidrm_fb_obj *fb, *old;
+	struct efidrm_event *ev = NULL;
+	int error;
 
 	if (f->crtc_id != EFIDRM_CRTC_ID)
 		return (ENOENT);
@@ -719,6 +722,14 @@ efidrm_kms_page_flip(struct efidrm_softc *sc, caddr_t data)
 	if (f->flags & ~DRM_MODE_PAGE_FLIP_EVENT)
 		return (EINVAL);
 
+	/* Room for the completion event first: a client that does not read
+	 * its events gets ENOMEM and the screen is left alone. */
+	if (f->flags & DRM_MODE_PAGE_FLIP_EVENT) {
+		error = efidrm_event_reserve(sc, ef, &ev);
+		if (error != 0)
+			return (error);
+	}
+
 	/*
 	 * Completion is synchronous (the copy below), so a flip is never
 	 * pending when the next one arrives and EBUSY cannot trigger —
@@ -727,14 +738,18 @@ efidrm_kms_page_flip(struct efidrm_softc *sc, caddr_t data)
 	 */
 	mtx_lock(&sc->gem_lock);
 	fb = efidrm_fb_lookup(sc, f->fb_id);
-	if (fb == NULL) {
+	if (fb == NULL)
+		error = ENOENT;
+	else if (fb->width < sc->mode.hdisplay ||
+	    fb->height < sc->mode.vdisplay)
+		error = EINVAL;
+	else
+		error = 0;
+	if (error != 0) {
 		mtx_unlock(&sc->gem_lock);
-		return (ENOENT);
-	}
-	if (fb->width < sc->mode.hdisplay ||
-	    fb->height < sc->mode.vdisplay) {
-		mtx_unlock(&sc->gem_lock);
-		return (EINVAL);
+		if (ev != NULL)
+			efidrm_event_cancel(sc, ef, ev);
+		return (error);
 	}
 	efidrm_gem_ref(fb->gem);
 	old = sc->cur_fb;
@@ -745,22 +760,30 @@ efidrm_kms_page_flip(struct efidrm_softc *sc, caddr_t data)
 	if (old != NULL)
 		efidrm_gem_unref(sc, old->gem);
 
-	if (f->flags & DRM_MODE_PAGE_FLIP_EVENT)
-		efidrm_event_queue(sc, DRM_EVENT_FLIP_COMPLETE, f->user_data);
+	if (ev != NULL)
+		efidrm_event_send(sc, ef, ev, DRM_EVENT_FLIP_COMPLETE,
+		    f->user_data);
 	return (0);
 }
 
 static int
-efidrm_kms_wait_vblank(struct efidrm_softc *sc, caddr_t data)
+efidrm_kms_wait_vblank(struct efidrm_softc *sc, struct efidrm_file *ef,
+    caddr_t data)
 {
 	union drm_wait_vblank *v = (union drm_wait_vblank *)data;
+	struct efidrm_event *ev;
 	struct timespec ts;
+	int error;
 
 	if (v->request.type & _DRM_VBLANK_SIGNAL)
 		return (EOPNOTSUPP);
 
 	if (v->request.type & _DRM_VBLANK_EVENT) {
-		efidrm_event_queue(sc, DRM_EVENT_VBLANK, v->request.signal);
+		error = efidrm_event_reserve(sc, ef, &ev);
+		if (error != 0)
+			return (error);
+		efidrm_event_send(sc, ef, ev, DRM_EVENT_VBLANK,
+		    v->request.signal);
 		return (0);
 	}
 
@@ -824,9 +847,9 @@ efidrm_kms_ioctl(struct efidrm_softc *sc, struct efidrm_file *ef, u_long cmd,
 	case DRM_IOCTL_MODE_CLOSEFB:
 		return (efidrm_kms_rmfb(sc, ef, data));
 	case DRM_IOCTL_MODE_PAGE_FLIP:
-		return (efidrm_kms_page_flip(sc, data));
+		return (efidrm_kms_page_flip(sc, ef, data));
 	case DRM_IOCTL_WAIT_VBLANK:
-		return (efidrm_kms_wait_vblank(sc, data));
+		return (efidrm_kms_wait_vblank(sc, ef, data));
 	default:
 		return (ENOTTY);
 	}

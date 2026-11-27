@@ -72,11 +72,23 @@ struct efidrm_handle {
 	LIST_ENTRY(efidrm_handle) link;
 };
 
-/* Per-open state (devfs cdevpriv).  Lists are under sc->gem_lock. */
+struct efidrm_event;
+
+/* At most this many events wait on one open: 4096 bytes of them, the
+ * space Linux gives a DRM file.  Arming one more fails with ENOMEM. */
+#define	EFIDRM_EVENT_MAX	128
+
+/* Per-open state (devfs cdevpriv).  The handle list is under
+ * sc->gem_lock; the event queue and its count are under sc->lock. */
 struct efidrm_file {
 	struct efidrm_softc *sc;
 	LIST_HEAD(, efidrm_handle) handles;
 	uint32_t	 next_handle;
+
+	/* Events armed through this open (docs/flip-events.md). */
+	TAILQ_HEAD(, efidrm_event) events;
+	uint32_t	 event_count;	/* queued + reserved */
+	struct selinfo	 selinfo;
 };
 
 /* A KMS framebuffer: a view of a gem buffer. */
@@ -120,9 +132,8 @@ struct efidrm_softc {
 	struct efidrm_fb_obj *cur_fb;	/* on screen, holds a ref */
 	struct sysctl_ctx_list sysctl_ctx;
 
-	/* Events (step 3). */
-	TAILQ_HEAD(, efidrm_event) events;
-	struct selinfo	 selinfo;
+	/* Events (step 3): the queues are per open, the counter is the
+	 * CRTC's. */
 	uint32_t	 vblank_seq;	/* fake counter, ++ per queued event */
 };
 
@@ -154,9 +165,13 @@ void	efidrm_gem_unref(struct efidrm_softc *sc, struct efidrm_gem *g);
 void	efidrm_scanout(struct efidrm_softc *sc, struct efidrm_fb_obj *fb);
 int	efidrm_event_read(struct cdev *dev, struct uio *uio, int ioflag);
 int	efidrm_event_poll(struct cdev *dev, int events, struct thread *td);
-void	efidrm_event_queue(struct efidrm_softc *sc, uint32_t type,
-	    uint64_t user_data);
-void	efidrm_event_drain_locked(struct efidrm_softc *sc);
-void	efidrm_event_unload(struct efidrm_softc *sc);
+int	efidrm_event_reserve(struct efidrm_softc *sc, struct efidrm_file *ef,
+	    struct efidrm_event **ep);
+void	efidrm_event_cancel(struct efidrm_softc *sc, struct efidrm_file *ef,
+	    struct efidrm_event *e);
+void	efidrm_event_send(struct efidrm_softc *sc, struct efidrm_file *ef,
+	    struct efidrm_event *e, uint32_t type, uint64_t user_data);
+void	efidrm_event_file_close(struct efidrm_softc *sc,
+	    struct efidrm_file *ef);
 
 #endif /* EFIDRM_H */
