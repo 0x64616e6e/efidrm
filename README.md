@@ -190,7 +190,7 @@ test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)
 test/card0fixture/   name-only kmod for the safe EBUSY/cleanup test
 tools/lab-boot.sh    lab boot installer and backup-based rollback
 docs/                PLAN.md (living plan), design.md, gem-design.md,
-                     flip-events.md
+                     flip-events.md, gpu-handoff.md (future native-GPU hand-off)
 ```
 
 License: BSD-2-Clause.

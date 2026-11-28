@@ -78,6 +78,12 @@ core (`gone_in(16)` upstream).
   `efi_max_resolution=5k` overrides the stock `1x1` limit so the loader picks
   the largest GOP mode up to 5K before `ExitBootServices`; efidrm inherits
   that mode and does not pretend to change real display timings afterward.
+- **Native GPU hand-off (specified, not implemented).** A supported native
+  driver takes over once before greetd, after efidrm clients, mappings, console
+  writers and the framebuffer mapping are quiescent. No live πWM driver swap is
+  planned. The ownership state machine, optional boot-GPU loader metadata and
+  fake-driver bhyve acceptance scenarios are in
+  [gpu-handoff.md](gpu-handoff.md). No current boot behavior changes.
 - **Immediate flip completion.** No vblank interrupt exists; flips
   complete in the ioctl path, events are queued (see
   [flip-events.md](flip-events.md)).

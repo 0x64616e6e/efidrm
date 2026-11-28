@@ -28,6 +28,7 @@ bring-up; only ttyv0 is reserved for the graphical session.
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc`, `ccf37a7` |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | `5af5404` |
 | 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
+| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **specified** 2026-11-29; not implemented | [gpu-handoff.md](gpu-handoff.md) |
 
 ## Step 0 — done
 
@@ -655,3 +656,30 @@ same BE remains `NR`, the PIWM kernel and new module checksum match the test
 boot, and an authenticated πWM session owns exactly two 1920x1080 buffers
 (16,588,800 bytes). kldstat contains no amdgpu or Linux compatibility module,
 and `/var/crash` still contains no new dump.
+
+## Step 6 — specified: native GPU ownership hand-off
+
+[gpu-handoff.md](gpu-handoff.md) is the formal, currently unimplemented contract
+for a future efidrm → native FreeBSD GPU transition. It deliberately targets a
+single pre-greeter ownership transfer, not a live πWM session migration.
+
+The specification includes:
+
+- a serialized `D_FIRMWARE → D_EFI_ACTIVE → D_QUIESCING →
+  D_EFI_QUIESCED → D_GPU_ATTACHING → D_GPU_ACTIVE` state machine, with
+  pre-touch restoration and a separate post-touch `D_RECOVERY` state;
+- a strict quiescence contract that includes surviving userspace GEM mappings,
+  which the current unload semantics do not prove are gone;
+- an optional, versioned 32-byte `este_bootgpu_v1` loader metadata item for PCI
+  identity, inherited refresh, and the firmware-local GOP mode;
+- `GPU_ACTIVE`, `KEEP_EFI`, and `RECOVERY` early-rc results, with greetd allowed
+  only after a verified native device or restored efidrm;
+- fifteen fake-driver bhyve scenarios covering the happy path, open fds, stale
+  mappings, console ownership, missing/mismatched/malformed metadata, pre- and
+  post-touch failure, races, refresh metadata, teardown, and login.
+
+**Verification status.** Documentation review only. No producer, consumer,
+ownership implementation, `test/gpufixture`, or bhyve run exists yet. GH-04
+(stale mappings), GH-09 (post-touch failure), and GH-10 (concurrent requests)
+are explicit release blockers. No host files, modules, boot environments, or
+boot configuration changed for this specification.
