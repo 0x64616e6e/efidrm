@@ -20,6 +20,8 @@ static int gpufixture_fail_before;
 static int gpufixture_fail_after;
 static int gpufixture_touched;
 static int gpufixture_attaches;
+static int gpufixture_native_width;
+static int gpufixture_native_height;
 
 static void
 gpufixture_open_release(struct efidrm_softc *sc)
@@ -90,7 +92,7 @@ gpufixture_attach(void *arg, const struct efidrm_handoff_fb *fb, bool *touched)
 	struct efidrm_softc *sc = &fixture;
 	uint32_t *pixels;
 	uint64_t row_bytes;
-	uint32_t x, y;
+	uint32_t x, y, width, height;
 	int error;
 
 	(void)arg;
@@ -100,6 +102,16 @@ gpufixture_attach(void *arg, const struct efidrm_handoff_fb *fb, bool *touched)
 	if (fb == NULL || fb->addr == 0 || fb->size == 0 || fb->width == 0 ||
 	    fb->height == 0 || fb->stride < fb->width)
 		return (EINVAL);
+	width = fb->width;
+	height = fb->height;
+	if ((gpufixture_native_width != 0) != (gpufixture_native_height != 0))
+		return (EINVAL);
+	if (gpufixture_native_width != 0) {
+		width = gpufixture_native_width;
+		height = gpufixture_native_height;
+		if (width > fb->width || height > fb->height || width > fb->stride)
+			return (EINVAL);
+	}
 	row_bytes = (uint64_t)fb->stride * sizeof(*pixels);
 	if (row_bytes > fb->size || fb->height > fb->size / row_bytes)
 		return (EINVAL);
@@ -113,8 +125,8 @@ gpufixture_attach(void *arg, const struct efidrm_handoff_fb *fb, bool *touched)
 	sc->gem_bytes_max = ptoa((uint64_t)physmem) / 4;
 	sc->fb.addr = fb->addr;
 	sc->fb.size = fb->size;
-	sc->fb.width = fb->width;
-	sc->fb.height = fb->height;
+	sc->fb.width = width;
+	sc->fb.height = height;
 	sc->fb.stride = fb->stride;
 	sc->fb.mask_red = 0x00ff0000;
 	sc->fb.mask_green = 0x0000ff00;
@@ -179,6 +191,12 @@ gpufixture_load(void)
 	SYSCTL_ADD_INT(&gpufixture_sysctl, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
 	    "gpufixture_attaches", CTLFLAG_RD, &gpufixture_attaches, 0,
 	    "Native fixture attach attempts");
+	SYSCTL_ADD_INT(&gpufixture_sysctl, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "gpufixture_native_width", CTLFLAG_RW, &gpufixture_native_width, 0,
+	    "Optional native test-mode width");
+	SYSCTL_ADD_INT(&gpufixture_sysctl, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "gpufixture_native_height", CTLFLAG_RW, &gpufixture_native_height, 0,
+	    "Optional native test-mode height");
 	SYSCTL_ADD_PROC(&gpufixture_sysctl, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
 	    "gpufixture_request", CTLTYPE_INT | CTLFLAG_RW, NULL, 0,
 	    gpufixture_request_sysctl, "I", "Request one display hand-off");

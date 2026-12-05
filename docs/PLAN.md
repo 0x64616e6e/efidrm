@@ -28,7 +28,7 @@ bring-up; only ttyv0 is reserved for the graphical session.
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc`, `ccf37a7` |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | `5af5404` |
 | 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
-| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **guest GPU_ACTIVE done** 2026-12-05; real hardware pending | [gpu-handoff.md](gpu-handoff.md) |
+| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **guest KMS/lifecycle done** 2026-12-05; full metadata ownership variants pending | [gpu-handoff.md](gpu-handoff.md) |
 
 ## Step 0 — done
 
@@ -657,7 +657,7 @@ boot, and an authenticated πWM session owns exactly two 1920x1080 buffers
 (16,588,800 bytes). kldstat contains no amdgpu or Linux compatibility module,
 and `/var/crash` still contains no new dump.
 
-## Step 6 — guest native KMS and GPU_ACTIVE boot implemented
+## Step 6 — guest native KMS, GPU_ACTIVE and lifecycle scenarios implemented
 
 [gpu-handoff.md](gpu-handoff.md) is the formal contract for a future
 efidrm → native FreeBSD GPU ownership transition. The metadata producer,
@@ -819,8 +819,49 @@ Native fixture SHA-256:
 Probe SHA-256:
 `8e5b6cd9ff574f38a205dd8a00178b7f42ad401a1eb988cf6503c795047232db`.
 
-**Remaining real-hardware work.** No physical GPU driver, register-level
-modesetting, hardware vblank, or host hand-off exists. GH-05, GH-12 through
-GH-15, GH-18, and full GH-16/GH-17 ownership variants remain open. The verified
-GPU_ACTIVE result applies to the native bhyve fixture only. No host files,
-loaded host module, boot environment or boot configuration was changed.
+**Remaining fixture scenarios — completed 2026-12-05.**
+GH-05 starts the actual bootscreen daemon: 11 checks prove active-writer `EBUSY`,
+no touch, working KMS/writer survival, bounded fd teardown, and successful retry.
+The first attempt raced asynchronous QUIT teardown; waiting for the process/fds to
+disappear fixed the test without changing ownership code.
+
+GH-12's loader-only `refresh120` injection reports flags 7 and 120000 milli-Hz,
+valid BAR containment, unchanged `bootscreen.gop=1920x1080x32`, and normal πWM.
+No physical 120-Hz timing is claimed. Tested loader SHA-256:
+`1471fea807f53ff727af95dfe44428d38e4f23353fa42e6e47e01758b497f7fc`.
+
+GH-18 configures native 1600x900 while GOP remains 1920x1080 and contains no such
+mode. The fixture keeps firmware stride 1920; the probe requires exact dimensions
+and samples real destination offsets using that stride. GPU_ACTIVE, πWM and the
+subsequent fresh efidrm boot pass. The 1600x900 greeter capture was reviewed. An
+early probe attempt sampled with native pitch and rejected a false bottom-right
+pixel; making firmware stride explicit fixed the test while retaining strict
+pixel checks.
+
+GH-14 now performs an additional ordinary boot after success, native-mode success,
+and recovery; every path reaches efidrm-active πWM with no fixture loaded. GH-15
+stops the greeter and starts two sequential πWM sessions as guest user `gpu` in
+the video group. Process ownership, native card0 permissions and both clean
+session captures pass before shutdown/reboot. This validates unprivileged native
+session restart, not a separate PAM password audit.
+
+Final fixture SHA-256:
+`682d0a43f7c4e6de063c64d5f53422281413cc8f3f59412b769f5c2f1ffb39fc`.
+Final stride-aware probe SHA-256:
+`806e78f859194e9369e666cdc90eca9c554cfac5a682bdbc4d0e71673bfc632c`.
+
+## Step 7 — started: native bhyve PCI display driver
+
+`driver/bhyvefb` is the first non-fixture native newbus PCI driver. It matches
+exactly vendor `0xfb5d`, device `0x40fb`, returns `BUS_PROBE_DEFAULT` ahead of
+generic vgapci, and allocates/releases memory BAR 0 through native FreeBSD bus
+APIs. `hw.bhyvefb.enable=0` is the default, so loading cannot displace vgapci or
+touch the display. The initial driver performs no register writes, mapping, KMS
+publication or mode setting and has not been attached in a guest. It builds with
+SHA-256 `66dd3bbdb91f6e3bd7cd143af27cec346e018cfd0c29951393edf696ba1c3862`.
+
+Next implementation work is controlled vgapci detach/reprobe, HMETA/BDF/BAR
+association at the established hand-off point, native framebuffer mapping and
+the same KMS/probe/HRC acceptance matrix. Full GH-16/GH-17 ownership variants and
+physical hardware remain open. No host files, loaded host module, boot environment
+or boot configuration was changed.

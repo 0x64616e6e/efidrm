@@ -5,6 +5,7 @@
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
@@ -68,16 +69,16 @@ flip_handler(int fd, unsigned int sequence, unsigned int sec,
 }
 
 static int
-check_pixels(int memfd, uint64_t base, const struct buffer *b,
-    uint16_t width, uint16_t height, uint32_t expected)
+check_pixels(int memfd, uint64_t base, uint16_t width, uint16_t height,
+    uint32_t real_stride, uint32_t expected)
 {
 	off_t offsets[3];
 	uint32_t pixel;
 	int i;
 
 	offsets[0] = 0;
-	offsets[1] = (off_t)(height / 2) * b->pitch + (width / 2) * 4;
-	offsets[2] = (off_t)(height - 1) * b->pitch + (width - 1) * 4;
+	offsets[1] = (off_t)(height / 2) * real_stride * 4 + (width / 2) * 4;
+	offsets[2] = (off_t)(height - 1) * real_stride * 4 + (width - 1) * 4;
 	for (i = 0; i < 3; i++) {
 		if (pread(memfd, &pixel, sizeof(pixel),
 		    (off_t)base + offsets[i]) != sizeof(pixel) || pixel != expected) {
@@ -100,6 +101,7 @@ main(int argc, char **argv)
 	drmVersionPtr version;
 	struct pollfd pfd;
 	uint64_t base, fbsize;
+	uint32_t real_stride;
 	size_t len;
 	int fd = -1, memfd = -1, ret = 1;
 
@@ -120,6 +122,12 @@ main(int argc, char **argv)
 	conn = drmModeGetConnector(fd, res->connectors[0]);
 	if (conn == NULL || conn->count_modes != 1)
 		goto out;
+	if (argc >= 4 && (conn->modes[0].hdisplay != atoi(argv[2]) ||
+	    conn->modes[0].vdisplay != atoi(argv[3]))) {
+		fprintf(stderr, "native mode %ux%u, expected %sx%s\n",
+		    conn->modes[0].hdisplay, conn->modes[0].vdisplay, argv[2], argv[3]);
+		goto out;
+	}
 	if (buffer_create(fd, conn->modes[0].hdisplay, conn->modes[0].vdisplay,
 	    0x00ff0000, &b[0]) != 0 ||
 	    buffer_create(fd, conn->modes[0].hdisplay, conn->modes[0].vdisplay,
@@ -127,12 +135,15 @@ main(int argc, char **argv)
 		perror("native dumb buffers");
 		goto out;
 	}
+	real_stride = b[0].pitch / 4;
+	if (argc >= 5)
+		real_stride = atoi(argv[4]);
 	len = sizeof(base);
 	if (sysctlbyname("hw.efidrm_fb_addr", &base, &len, NULL, 0) != 0)
 		goto out;
 	len = sizeof(fbsize);
 	if (sysctlbyname("hw.efidrm_fb_size", &fbsize, &len, NULL, 0) != 0 ||
-	    (uint64_t)conn->modes[0].vdisplay * b[0].pitch > fbsize)
+	    (uint64_t)conn->modes[0].vdisplay * real_stride * 4 > fbsize)
 		goto out;
 	memfd = open("/dev/mem", O_RDONLY | O_CLOEXEC);
 	if (memfd < 0) {
@@ -144,8 +155,8 @@ main(int argc, char **argv)
 		perror("native SETCRTC");
 		goto out;
 	}
-	if (check_pixels(memfd, base, &b[0], conn->modes[0].hdisplay,
-	    conn->modes[0].vdisplay, 0x00ff0000) != 0)
+	if (check_pixels(memfd, base, conn->modes[0].hdisplay,
+	    conn->modes[0].vdisplay, real_stride, 0x00ff0000) != 0)
 		goto out;
 	memset(&flip_state, 0, sizeof(flip_state));
 	flip_state.fd = fd;
@@ -165,8 +176,8 @@ main(int argc, char **argv)
 		fprintf(stderr, "native flip event failed\n");
 		goto out;
 	}
-	if (check_pixels(memfd, base, &b[1], conn->modes[0].hdisplay,
-	    conn->modes[0].vdisplay, 0x000000ff) != 0)
+	if (check_pixels(memfd, base, conn->modes[0].hdisplay,
+	    conn->modes[0].vdisplay, real_stride, 0x000000ff) != 0)
 		goto out;
 	printf("gpufixture KMS: SETCRTC red, PAGE_FLIP blue, event and pixels: PASS\n");
 	ret = 0;

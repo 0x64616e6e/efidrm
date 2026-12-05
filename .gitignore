@@ -30,6 +30,12 @@ test/gpufixture/i386
 test/gpufixture/bus_if.h
 test/gpufixture/device_if.h
 test/gpufixture/pci_if.h
+driver/bhyvefb/machine
+driver/bhyvefb/x86
+driver/bhyvefb/i386
+driver/bhyvefb/bus_if.h
+driver/bhyvefb/device_if.h
+driver/bhyvefb/pci_if.h
 test/card0fixture/x86
 test/card0fixture/i386
 kmod/machine

@@ -223,6 +223,38 @@ test_pretouch(void)
 }
 
 static void
+test_console(void)
+{
+	int error, fd, i, touched;
+
+	CHECK(system("pgrep -x bootscreen >/dev/null 2>&1") == 0,
+	    "bootscreen owns efidrm before the request");
+	errno = 0;
+	error = request_handoff();
+	CHECK(error != 0 && errno == EBUSY, "active console writer makes hand-off EBUSY");
+	CHECK(state_is("efi-active"), "console refusal leaves efidrm active");
+	CHECK(get_int("hw.gpufixture_touched", &touched) == 0 && touched == 0,
+	    "console refusal occurs before native touch");
+	fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0, "console refusal leaves card0 available");
+	if (fd >= 0) {
+		check_resources(fd);
+		close(fd);
+	}
+	CHECK(system("pgrep -x bootscreen >/dev/null 2>&1") == 0,
+	    "console writer survives the refused request");
+	CHECK(system("/usr/local/bin/bootscreenctl QUIT >/dev/null 2>&1") == 0,
+	    "quiesce the actual console writer");
+	for (i = 0; i < 100 && system("pgrep -x bootscreen >/dev/null 2>&1") == 0;
+	    i++)
+		usleep(100000);
+	CHECK(system("pgrep -x bootscreen >/dev/null 2>&1") != 0,
+	    "console writer and its fds are gone before retry");
+	CHECK(request_handoff() == 0, "hand-off succeeds after console writer exits");
+	CHECK(state_is("gpu-active"), "console retry reaches native ownership");
+}
+
+static void
 test_posttouch(void)
 {
 	int error, touched;
@@ -348,9 +380,10 @@ main(int argc, char **argv)
 	if (argc != 2 || (strcmp(argv[1], "open") != 0 &&
 	    strcmp(argv[1], "mapping") != 0 && strcmp(argv[1], "pretouch") != 0 &&
 	    strcmp(argv[1], "retry") != 0 && strcmp(argv[1], "posttouch") != 0 &&
-	    strcmp(argv[1], "race") != 0 && strcmp(argv[1], "open-race") != 0)) {
+	    strcmp(argv[1], "race") != 0 && strcmp(argv[1], "open-race") != 0 &&
+	    strcmp(argv[1], "console") != 0)) {
 		fprintf(stderr,
-		    "usage: %s open|mapping|pretouch|retry|posttouch|race|open-race\n",
+		    "usage: %s open|mapping|pretouch|retry|posttouch|race|open-race|console\n",
 		    argv[0]);
 		return (1);
 	}
@@ -362,6 +395,8 @@ main(int argc, char **argv)
 		test_pretouch();
 	else if (strcmp(argv[1], "posttouch") == 0)
 		test_posttouch();
+	else if (strcmp(argv[1], "console") == 0)
+		test_console();
 	else if (strcmp(argv[1], "race") == 0)
 		test_race();
 	else if (strcmp(argv[1], "open-race") == 0)

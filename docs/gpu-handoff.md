@@ -1,6 +1,6 @@
 # Native GPU hand-off specification
 
-Status: **guest ownership core and GPU_ACTIVE early-rc boot implemented;
+Status: **guest native KMS hand-off and lifecycle scenarios implemented;
 production native-hardware hand-off pending** (originally specified 2026-11-29;
 revised 2026-12-05). This is a design contract for a future production ownership
 transition with real GPU hardware. It authorizes no host boot-configuration
@@ -542,9 +542,20 @@ stage. GH-02 and a full HRC1 `GPU_ACTIVE` boot pass with the exact event order a
 a clean πWM greeter. GH-03 (11 checks), GH-04 (17 checks), and GH-09 (6 checks)
 pass again after native publication.
 
-A real hardware driver and physical host hand-off remain open. GH-05, GH-12
-through GH-15, GH-18, and the full metadata ownership variants of GH-16/GH-17
-remain incomplete. No production host hand-off is authorized.
+Additional fixture scenarios now pass: GH-05 uses the real bootscreen writer and
+proves refusal, writer survival, fd teardown, and retry (11 checks); GH-12 carries
+120000 milli-Hz metadata with unchanged 1920x1080 timing; GH-18 selects a native
+1600x900 mode absent from GOP, with explicit firmware-stride pixel checks;
+GH-14 shuts down and reboots to fresh efidrm after GPU_ACTIVE, independent-mode
+GPU_ACTIVE, and RECOVERY; GH-15 runs two sequential unprivileged πWM sessions on
+native card0 and reviews both captures. GH-13's malformed matrix remains covered
+by the 31 standalone checks.
+
+A real hardware driver and physical host hand-off remain open. The full metadata
+ownership variants of GH-16/GH-17 remain incomplete. A disabled-by-default native
+newbus `bhyvefb` PCI driver now builds with exact `fb5d:40fb` identity and BAR
+allocation/release, but has not attached or published KMS. No production host
+hand-off is authorized.
 
 ### HTEST-3: common assertions
 
