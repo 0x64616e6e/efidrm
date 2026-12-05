@@ -50,6 +50,7 @@ make -C kmod              # builds kmod/efidrm.ko
 make -C test              # builds test/efidrm-{test,fbtest,evtest,evqtest,gemtest,authtest,stress,faulttest}
 make -C test/modetest     # builds test/modetest/modetest (vendored from libdrm)
 make -C test/card0fixture # harmless card0-name reservation for guard testing
+make -C driver/ellesmere  # resource-only physical AMD skeleton; disabled by default
 ```
 
 ## Run on a GPU-driver-less UEFI target
@@ -97,6 +98,29 @@ most useful on an INVARIANTS/WITNESS kernel (which needs a matching
 `zfs.ko` on a ZFS root). Buffer memory is wired and capped by
 `hw.efidrm_buf_max`, by default a quarter of RAM. The same driver and πWM were also
 verified in an isolated FreeBSD 15.1 UEFI bhyve guest at 1920×1080.
+
+## Ellesmere resource-only staging
+
+The first physical GPU milestone is identification and PCI resource ownership,
+not modesetting. See [docs/ellesmere.md](docs/ellesmere.md) for the host BAR map,
+firmware limitations, hardware substates, and register contract. The module
+never maps or accesses MMIO in this milestone.
+
+One-shot BE `este-ellesmere-rsrc-88c04ff9` is staged but **has not been run**.
+Its late-boot test reserves/releases BAR 0 and BAR 5, then restores vgapci,
+efidrm, and the graphical session. The previous BE remains persistent and stock
+UEFI recovery remains available. After an explicitly approved test boot, inspect:
+
+```sh
+doas cat /var/run/ellesmere-attach-test.log
+bectl list
+```
+
+Acceptance requires `ELLESMERE_ATTACH_TEST=PASS`, `ELLESMERE_RESTORE=PASS`, and a
+normal efidrm/πWM session. If restoration fails, greetd stays disabled in the
+temporary BE; use SSH for diagnostics or select the persistent/stock recovery
+entry. A resource-only PASS is not evidence of register or display-engine
+support.
 
 ## Safe card0-collision test
 
@@ -200,8 +224,10 @@ tools/lab-boot.sh    lab boot installer and backup-based rollback
 driver/bhyvefb/      native bhyve PCI display driver with controlled vgapci
                      detach/reprobe, BAR mapping and native KMS GPU_ACTIVE
 driver/ellesmere/    disabled-by-default physical AMD Polaris 20 display-engine
-                     skeleton with exact 1002:6fdf identity and VRAM/MMIO BARs
+                     resource-only driver with exact 1002:6fdf identity
+tools/ellesmere-attach-test.rc bounded one-shot resource attach/restore test
 docs/                PLAN.md (living plan), design.md, gem-design.md,
+                     ellesmere.md (physical GPU identity/register contract),
                      flip-events.md, gpu-handoff.md (native hand-off contract
                      and guest ownership-core verification)
 ```

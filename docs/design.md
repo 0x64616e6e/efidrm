@@ -95,9 +95,11 @@ core (`gone_in(16)` upstream).
   verifies controlled vgapci detach/reprobe, HMETA/BDF/BAR association, native
   BAR mapping and PCI GPU_ACTIVE into πWM. Full GH-16/GH-17 ownership rejection/
   restoration variants also pass. `driver/ellesmere` starts the physical AMD
-  Polaris 20 path with exact identity and disabled BAR ownership; physical GPU
-  timing, registers and host hand-off remain open. No current host boot behavior
-  changes.
+  Polaris 20 path with exact identity and disabled BAR ownership. Its native
+  register/initialization contract and resource-only recovery test are specified
+  in [ellesmere.md](ellesmere.md). A one-shot resource-only BE is staged but has
+  not booted; physical attach, registers, timing and production hand-off remain
+  unverified. The running BE and ESP have not changed.
 - **Immediate flip completion.** No vblank interrupt exists; flips
   complete in the ioctl path, events are queued (see
   [flip-events.md](flip-events.md)).

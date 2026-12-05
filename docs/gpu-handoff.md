@@ -569,10 +569,14 @@ menu/profile suite. Pure range tests continue to cover straddling and overflow
 subcases. `hw.efidrm_handoff_quiesces` lets HRC report quiescence independently
 of driver attach attempts.
 
-Physical GPU register programming, real display timing/vblank, and host hand-off
-remain open. `driver/ellesmere` starts the physical AMD Polaris 20 path with exact
-`1002:6fdf` identity and disabled-by-default BAR 0 VRAM/BAR 5 MMIO ownership; it
-has not attached or accessed registers. No production host hand-off is authorized.
+Physical GPU register programming, real display timing/vblank, and production
+host hand-off remain open. `driver/ellesmere` starts the physical AMD Polaris 20
+path with exact `1002:6fdf` identity and disabled-by-default BAR 0 VRAM/BAR 5
+MMIO resource ownership. Its read-only host identification, explicit firmware
+unknowns, hardware substates, and staged register contract are in
+[ellesmere.md](ellesmere.md). One-shot BE `este-ellesmere-rsrc-88c04ff9` contains
+only a resource-only attach/restore test and has not booted. No physical attach
+or MMIO access has occurred; no production host hand-off is authorized.
 
 ### HTEST-3: common assertions
 

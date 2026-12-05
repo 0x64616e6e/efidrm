@@ -30,7 +30,7 @@ bring-up; only ttyv0 is reserved for the graphical session.
 | 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
 | 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **done in bhyve** 2026-12-05 | [gpu-handoff.md](gpu-handoff.md) |
 | 7 | native bhyve PCI driver: controlled vgapci reprobe, BAR mapping, KMS/HRC matrix | **done in bhyve** 2026-12-05 | [gpu-handoff.md](gpu-handoff.md) |
-| 8 | physical AMD Ellesmere display-engine driver | **started** 2026-12-05; build-only, disabled by default | [gpu-handoff.md](gpu-handoff.md) |
+| 8 | physical AMD Ellesmere display-engine driver | **started** 2026-12-05; resource-only test staged, not run | [ellesmere.md](ellesmere.md) |
 
 ## Step 0 — done
 
@@ -936,15 +936,31 @@ function 1 providing Ellesmere HDMI audio. The physical display BARs are:
 | `0x24` | 5 | 32-bit memory | `0xdfe00000` | 256 KiB MMIO registers |
 
 `driver/ellesmere` follows bhyvefb's native newbus structure with exact
-`1002:6fdf` matching, higher-priority probe and `hw.ellesmere.enable=0` default.
-When explicitly enabled in a future controlled test, attach reserves BAR 0 VRAM
-and BAR 5 MMIO and detach releases them. It currently performs no register reads
-or writes, framebuffer mapping, GPU reset, command submission, KMS publication or
-mode setting, and has not been loaded/attached on the host. Build SHA-256:
-`37113aba04486923f921ebfedaa2dda46e2ba332cb78bcea29e7fd1643e276f1`.
+`1002:6fdf` matching and `hw.ellesmere.enable=0` default. Attach reserves BAR 0
+VRAM and BAR 5 MMIO and detach releases them; it performs no mapping, register
+reads or writes, ROM enabling, GPU reset, KMS publication or mode setting.
+Runtime `hw.ellesmere_enable`, attach/detach/failure counters and a status string
+support bounded resource-only testing. The complete PCI/firmware inventory,
+unknown ATOM/VBIOS state and staged register contract are in
+[ellesmere.md](ellesmere.md).
 
-Next work is a read-only identification/design pass for Ellesmere's display
-engine and firmware interfaces, followed by a temporary-BE/one-shot attach test
-with stock recovery. Only after read-only identification is proven should native
-register programming begin through the established HMETA/quiescence/HRC contract.
-No host configuration changed for this milestone.
+**One-shot resource-only test staged, not run — 2026-12-05.** BE
+`este-ellesmere-rsrc-88c04ff9` was cloned from the running/persistent
+`este-c-regions-1fc6d1c`. Only `ellesmere.ko`, its disabled-by-default rc test,
+`hw.ellesmere.enable=1`, and `ellesmere_attach_test_enable=YES` were installed in
+the clone. The test detaches vgapci, requires one `resource-only` attach and the
+expected BAR ranges, then restores vgapci/efidrm and graphical services. It has
+no MMIO operation or `devctl reset`. Built and staged module SHA-256:
+`88c04ff967b1a0dea0b61a125cea633dea365c4b99f18068f5fde3e33c6389f6`.
+The running BE has no `/boot/modules/ellesmere.ko`; its files and the ESP were
+not modified.
+
+The test BE is temporary (`T`) only; `este-c-regions-1fc6d1c` remains running
+and persistent (`NR`). Stock UEFI `Boot0000` remains active and second in
+BootOrder `0014,0000,0015,0016,0001,0002,0003`; `STOCK.EFI` and
+`/boot/loader_lua.efi` retain SHA-256
+`c1280e14b7f4eaa7276b660fc740bd2745f529e8f19530d1b7b5e4bd90900e2d`.
+No host attach has happened and no attach success is claimed. After an explicitly
+approved test boot, `/var/run/ellesmere-attach-test.log` and the restored
+efidrm/πWM session are the acceptance evidence. Only after resource ownership
+and restoration are proven should a separate read-only MMIO milestone be designed.

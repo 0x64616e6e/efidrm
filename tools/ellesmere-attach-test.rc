@@ -1,0 +1,165 @@
+#!/bin/sh
+# PROVIDE: ellesmere_attach_test
+# REQUIRE: LOGIN
+# BEFORE: bootscreen_display greetd
+
+. /etc/rc.subr
+
+name=ellesmere_attach_test
+rcvar=ellesmere_attach_test_enable
+start_cmd=ellesmere_attach_test_start
+stop_cmd=":"
+
+load_rc_config $name
+: ${ellesmere_attach_test_enable:=NO}
+
+ellesmere_log=/var/run/ellesmere-attach-test.log
+
+ellesmere_run()
+{
+	printf '+'
+	printf ' %s' "$@"
+	printf '\n'
+	timeout 10 "$@"
+}
+
+ellesmere_has_device()
+{
+	timeout 10 devinfo | grep -q "^[[:space:]]*$1@"
+}
+
+ellesmere_wait_for_piwm()
+{
+	local i
+
+	i=0
+	while pgrep -x piwm >/dev/null 2>&1; do
+		i=$((i + 1))
+		[ "$i" -le 50 ] || return 1
+		sleep 0.1
+	done
+	return 0
+}
+
+ellesmere_restore()
+{
+	local failed
+
+	failed=0
+	echo "restore: begin"
+	if kldstat -q -m ellesmere; then
+		ellesmere_run sysctl hw.ellesmere_enable=0 || failed=1
+	fi
+	if ellesmere_has_device ellesmere0; then
+		ellesmere_run devctl detach ellesmere0 || failed=1
+	fi
+	if ! ellesmere_has_device vgapci0; then
+		ellesmere_run devctl attach pci0:1:0:0 || failed=1
+	fi
+	if ! ellesmere_has_device vgapci0; then
+		echo "restore: vgapci0 absent"
+		failed=1
+	fi
+	if kldstat -q -m ellesmere && ! ellesmere_has_device ellesmere0; then
+		ellesmere_run kldunload ellesmere || failed=1
+	fi
+	if ! kldstat -q -m efidrm; then
+		ellesmere_run kldload /boot/modules/efidrm.ko || failed=1
+	fi
+	if ! kldstat -q -m efidrm; then
+		echo "restore: efidrm absent"
+		failed=1
+	fi
+	if [ "$failed" -ne 0 ]; then
+		echo "restore: FAILED; greetd suppressed"
+		printf '%s\n' 'greetd_enable="NO"' >> \
+		    /etc/rc.conf.d/ellesmere_attach_test
+		ellesmere_run service greetd onestop || true
+		return 1
+	fi
+	if checkyesno bootscreen_enable; then
+		ellesmere_run service bootscreen onestart || failed=1
+	fi
+	if checkyesno bootscreen_enable; then
+		ellesmere_run service bootscreen_display start || failed=1
+	fi
+	if [ "$failed" -eq 0 ] && checkyesno greetd_enable; then
+		ellesmere_run service greetd start || failed=1
+	fi
+	if [ "$failed" -ne 0 ]; then
+		echo "restore: graphical service restart FAILED; greetd suppressed"
+		printf '%s\n' 'greetd_enable="NO"' >> \
+		    /etc/rc.conf.d/ellesmere_attach_test
+		ellesmere_run service greetd onestop || true
+		return 1
+	fi
+	echo "restore: PASS"
+	return 0
+}
+
+ellesmere_attach_test_start()
+{
+	local resources result status attaches detaches failures
+
+	umask 077
+	: > "$ellesmere_log"
+	chmod 600 "$ellesmere_log"
+	exec >> "$ellesmere_log" 2>&1
+	echo "ellesmere resource-only attach test: begin"
+	result=0
+
+	ellesmere_run service greetd onestop || result=1
+	ellesmere_run service bootscreen onestop || result=1
+	if ! ellesmere_wait_for_piwm; then
+		echo "piwm still running after graphical services stopped"
+		result=1
+	fi
+	if [ "$result" -eq 0 ]; then
+		ellesmere_run kldunload efidrm || result=1
+	fi
+	if [ "$result" -eq 0 ]; then
+		ellesmere_run devctl detach vgapci0 || result=1
+	fi
+	if [ "$result" -eq 0 ]; then
+		ellesmere_run kldload /boot/modules/ellesmere.ko || result=1
+	fi
+	if [ "$result" -eq 0 ] && ! ellesmere_has_device ellesmere0; then
+		ellesmere_run devctl attach pci0:1:0:0 || result=1
+	fi
+	if [ "$result" -eq 0 ] && ! ellesmere_has_device ellesmere0; then
+		echo "ellesmere0 did not attach"
+		result=1
+	fi
+	if [ "$result" -eq 0 ]; then
+		status=$(sysctl -n hw.ellesmere_status 2>/dev/null)
+		attaches=$(sysctl -n hw.ellesmere_attaches 2>/dev/null)
+		detaches=$(sysctl -n hw.ellesmere_detaches 2>/dev/null)
+		failures=$(sysctl -n hw.ellesmere_failures 2>/dev/null)
+		echo "status=$status attaches=$attaches detaches=$detaches failures=$failures"
+		if [ "$status" != resource-only ] || [ "$attaches" -ne 1 ] || \
+		    [ "$detaches" -ne 0 ] || [ "$failures" -ne 0 ]; then
+			result=1
+		fi
+		resources=$(timeout 10 devinfo -r)
+		printf '%s\n' "$resources"
+		if ! printf '%s\n' "$resources" | grep -q \
+		    '0xc0000000-0xcfffffff' || ! printf '%s\n' "$resources" | \
+		    grep -q '0xdfe00000-0xdfe3ffff'; then
+			echo "expected BAR 0/BAR 5 resource ranges absent"
+			result=1
+		fi
+	fi
+	if [ "$result" -eq 0 ]; then
+		echo "ELLESMERE_ATTACH_TEST=PASS (resource-only; no MMIO)"
+	else
+		echo "ELLESMERE_ATTACH_TEST=FAIL (before any MMIO access)"
+	fi
+	if ! ellesmere_restore; then
+		echo "ELLESMERE_RESTORE=FAIL"
+		return 1
+	fi
+	echo "ELLESMERE_RESTORE=PASS"
+	return "$result"
+}
+
+run_rc_command "$1"
