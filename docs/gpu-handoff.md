@@ -1,9 +1,9 @@
 # Native GPU hand-off specification
 
-Status: **specified, not implemented** (2026-11-29; revised 2026-12-05). This is
-a design contract
-for a future step. It does not describe a working hand-off and authorizes no
-host boot-configuration change.
+Status: **metadata discovery implemented; ownership hand-off not implemented**
+(originally specified 2026-11-29; revised 2026-12-05). This is a design contract
+for a future ownership transition. It does not describe a working hand-off and
+authorizes no host boot-configuration change.
 
 The keywords MUST, MUST NOT, SHOULD, and MAY are normative. Requirements use
 HOWN (ownership), HMETA (loader metadata), HRC (early userspace), and HTEST
@@ -274,8 +274,9 @@ in the prefix, or unknown flag bits. A future incompatible change increments
   milli-hertz (120000 means 120 Hz). The value must be nonzero. Without the
   flag the value is zero and refresh is unknown.
 - `F_GOP_MODE` means `gop_mode` contains the firmware-local GOP mode index.
-  Mode zero is valid when the flag is set. The index has no portable meaning
-  after boot and MUST NOT be used as a KMS mode identifier.
+  Mode zero is valid when the flag is set. Without the flag the value is zero.
+  The index has no portable meaning after boot and MUST NOT be used as a KMS
+  mode identifier.
 - Absence of this metadata item is not an error and changes none of the current
   efidrm behavior. It does prohibit a real native-GPU hand-off in version 1.
 - The item does not authorize scanout without a valid `efi_fb` and never
@@ -469,6 +470,14 @@ GH-04, GH-09, GH-10, and GH-17 are release blockers even if all visual scenarios
 pass.
 GH-12 does not assert a real 120 Hz display; real high-refresh verification
 belongs to each future hardware driver.
+
+**Current metadata-level coverage (2026-12-05).** The exact-handle producer,
+strict parser and native BAR query pass normal, forced-no-PCI, and
+forced-outside-BAR boots with ordinary efidrm/πWM continuation. These exercise
+the identity and range portions of GH-16/GH-17 only. There is no ownership
+request, formal `KEEP_EFI` result, restoration state machine, or native attach,
+so neither full HTEST scenario is marked complete. The 31 standalone malformed
+input/range checks and exact build hashes are recorded in `PLAN.md`.
 
 ### HTEST-3: common assertions
 

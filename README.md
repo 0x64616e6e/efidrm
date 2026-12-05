@@ -60,6 +60,7 @@ Object IDs are connector 1, encoder 2 and CRTC 3.
 ```sh
 doas kldload /home/dann/code/efidrm/kmod/efidrm.ko
 dmesg | tail                    # EFI framebuffer and /dev/dri/card0 ready
+./test/efidrm-bootgpu-test             # standalone HMETA layout/malformed-input checks
 ./test/efidrm-test /dev/dri/card0
 ./test/efidrm-evtest /dev/dri/card0   # 240 flips through libdrm's event handler
 ./test/efidrm-evqtest /dev/dri/card0  # per-open queues and the 128-event cap
@@ -178,7 +179,10 @@ kmod/efidrm_kms.c    mode objects, ADDFB*, SETCRTC, PAGE_FLIP, vblank
 kmod/efidrm_gem.c    VM-object dumb buffers, per-open handles, d_mmap_single,
                      PRIME
 kmod/efidrm_event.c  per-open event queues, read, poll/select readiness
+kmod/efidrm_bootgpu.c strict HMETA parsing and read-only native PCI/BAR discovery
+kmod/este_bootgpu.h  fixed HMETA v1 layout, parser and range validation
 test/efidrm-test.c   libdrm startup/ABI smoke test
+test/efidrm-bootgpu-test.c standalone HMETA v1 malformed-input/range tests
 test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
 test/efidrm-evtest.c 240-flip poll/event ABI regression test
 test/efidrm-evqtest.c per-open event queue and cap regression test

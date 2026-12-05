@@ -163,6 +163,8 @@ efidrm_load(void)
 	int error, allow_gpu = 0, unit;
 
 	memset(sc, 0, sizeof(*sc));
+	TUNABLE_STR_FETCH("hw.efidrm.bootgpu_test", sc->bootgpu_test,
+	    sizeof(sc->bootgpu_test));
 	mtx_init(&sc->lock, "efidrm", NULL, MTX_DEF);
 	mtx_init(&sc->gem_lock, "efidrm gem", NULL, MTX_DEF);
 	sc->locks_initialized = true;
@@ -202,6 +204,7 @@ efidrm_load(void)
 	sc->dev->si_drv1 = sc;
 
 	efidrm_probe_fb(sc);
+	efidrm_probe_bootgpu(sc);
 	if (sc->fb_valid) {
 		sc->fb_va = pmap_mapdev_attr(sc->fb.addr, sc->fb.size,
 		    VM_MEMATTR_WRITE_COMBINING);
@@ -226,6 +229,28 @@ efidrm_load(void)
 	SYSCTL_ADD_U64(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
 	    "efidrm_buf_max", CTLFLAG_RWTUN, &sc->gem_bytes_max, 0,
 	    "Limit on wired dumb-buffer memory, bytes");
+	SYSCTL_ADD_PROC(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_bootgpu_status", CTLTYPE_STRING | CTLFLAG_RD, sc, 0,
+	    efidrm_bootgpu_status_sysctl, "A",
+	    "Boot GPU metadata/BAR validation status");
+	SYSCTL_ADD_STRING(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_bootgpu_pci", CTLFLAG_RD, sc->bootgpu_pci,
+	    sizeof(sc->bootgpu_pci), "Boot GPU PCI segment/bus/device/function");
+	SYSCTL_ADD_UINT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_bootgpu_flags", CTLFLAG_RD, &sc->bootgpu.flags, 0,
+	    "Boot GPU metadata flags");
+	SYSCTL_ADD_UINT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_bootgpu_bar_valid", CTLFLAG_RD, &sc->bootgpu_bar_valid, 0,
+	    "Framebuffer contained in the selected PCI function memory BAR");
+	SYSCTL_ADD_UINT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_bootgpu_refresh", CTLFLAG_RD, &sc->bootgpu.refresh_millihz, 0,
+	    "Inherited firmware refresh in milli-Hz, or zero");
+	SYSCTL_ADD_UINT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_bootgpu_gop_mode", CTLFLAG_RD, &sc->bootgpu.gop_mode, 0,
+	    "Firmware-local GOP mode, or zero when unflagged");
+	SYSCTL_ADD_STRING(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_bootgpu_test", CTLFLAG_RD, sc->bootgpu_test,
+	    sizeof(sc->bootgpu_test), "Guest-only validation fault injection");
 
 	printf("efidrm: /dev/%s ready (native EFI KMS)\n",
 	    devtoname(sc->dev));
@@ -304,3 +329,4 @@ static moduledata_t efidrm_mod = {
 
 DECLARE_MODULE(efidrm, efidrm_mod, SI_SUB_DRIVERS, SI_ORDER_MIDDLE);
 MODULE_VERSION(efidrm, 1);
+MODULE_DEPEND(efidrm, pci, 1, 1, 1);

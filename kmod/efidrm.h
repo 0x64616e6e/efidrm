@@ -29,6 +29,7 @@
 #define EFIDRM_H
 
 #include "efidrm_abi.h"
+#include "este_bootgpu.h"
 
 #include <sys/sysctl.h>
 #include <sys/selinfo.h>
@@ -144,6 +145,11 @@ struct efidrm_softc {
 	uint32_t	 next_fb_id;
 	struct efidrm_fb_obj *cur_fb;	/* on screen, holds a ref */
 	struct sysctl_ctx_list sysctl_ctx;
+	struct este_bootgpu_v1 bootgpu;
+	uint32_t	 bootgpu_bar_valid;
+	char		 bootgpu_status[32];
+	char		 bootgpu_pci[32];
+	char		 bootgpu_test[16];
 
 	/* Events (step 3): the queues are per open, the counter is the
 	 * CRTC's. */
@@ -166,6 +172,8 @@ void	efidrm_auth_close(struct efidrm_softc *sc, struct efidrm_file *ef);
 int	efidrm_kms_ioctl(struct efidrm_softc *sc, struct efidrm_file *ef,
 	    u_long cmd, caddr_t data);
 void	efidrm_kms_init(struct efidrm_softc *sc);
+void	efidrm_probe_bootgpu(struct efidrm_softc *sc);
+int	efidrm_bootgpu_status_sysctl(SYSCTL_HANDLER_ARGS);
 void	efidrm_kms_file_close(struct efidrm_softc *sc, struct efidrm_file *ef);
 int	efidrm_gem_ioctl(struct efidrm_softc *sc, struct efidrm_file *ef,
 	    u_long cmd, caddr_t data, struct thread *td);

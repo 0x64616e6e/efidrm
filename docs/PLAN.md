@@ -28,7 +28,7 @@ bring-up; only ttyv0 is reserved for the graphical session.
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc`, `ccf37a7` |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | `5af5404` |
 | 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
-| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **specified** 2026-11-29; not implemented | [gpu-handoff.md](gpu-handoff.md) |
+| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **metadata discovery done** 2026-12-05; ownership not implemented | [gpu-handoff.md](gpu-handoff.md) |
 
 ## Step 0 — done
 
@@ -657,11 +657,13 @@ boot, and an authenticated πWM session owns exactly two 1920x1080 buffers
 (16,588,800 bytes). kldstat contains no amdgpu or Linux compatibility module,
 and `/var/crash` still contains no new dump.
 
-## Step 6 — specified: native GPU ownership hand-off
+## Step 6 — metadata discovery implemented; native GPU ownership pending
 
-[gpu-handoff.md](gpu-handoff.md) is the formal, currently unimplemented contract
-for a future efidrm → native FreeBSD GPU transition. It deliberately targets a
-single pre-greeter ownership transfer, not a live πWM session migration.
+[gpu-handoff.md](gpu-handoff.md) is the formal contract for a future
+efidrm → native FreeBSD GPU ownership transition. The metadata producer,
+strict consumer and read-only BAR discovery below are implemented; the
+ownership state machine is not. The target remains a single pre-greeter
+ownership transfer, not a live πWM session migration.
 
 The specification includes:
 
@@ -686,10 +688,40 @@ The specification includes:
   exact-handle PCI absence, invalid BAR ranges, pre- and post-touch failure,
   races, refresh metadata, GOP-independent modes, teardown, and login.
 
-**Verification status.** Documentation review only; revised 2026-12-05 after
-reviewing the actual GEM mapping implementation and physical Lenovo GOP results.
-No producer, consumer, ownership implementation, `test/gpufixture`, or bhyve run
-exists yet. GH-04 (detached-mapping isolation), GH-09 (post-touch failure),
-GH-10 (concurrent requests), and GH-17 (BAR containment) are explicit release
-blockers. No host files, modules, boot environments, or boot configuration
-changed for this specification.
+**Metadata vertical slice — verified in bhyve 2026-12-05.**
+`kmod/este_bootgpu.h` pins every v1 offset and the 32-byte size, rejects malformed
+input atomically, and shares overflow-safe BAR containment with the loader.
+`test/efidrm-bootgpu-test` passes 31 checks: valid/trailing data, short input,
+bad magic/version/size/flags/reserved bytes, invalid PCI/refresh/GOP fields,
+exact containment, start/end straddling, zero ranges and overflows.
+
+The bsdloader producer uses only the cached `gop_handle` that supplied `efi_fb`,
+opens PCI I/O on that same handle, and calls `GetLocation()`. Normal bhyve
+metadata identifies `0000:00:1d.0`, has flags 5 (PCI ID + GOP mode), and passes
+native BAR containment (`status=valid`, `bar_valid=1`). GH-16's forced missing
+protocol produces flags 4, no PCI identity, `status=no-pci-id`, and no BAR
+authorization. GH-17's forced consumer failure produces
+`status=forced-outside-bar` and `bar_valid=0`. No amdgpu or gpufixture module is
+present in any case, and every case passes the complete graphical menu,
+mode-switch/recovery, early-`rc`, metadata and πWM hand-off suite.
+
+Tested loader SHA-256:
+`69ba89abc43628ff367c9b948d700b803f30acdd4ac8c37fa5d50a364a897799`.
+Tested module SHA-256:
+`2f03c19c20f5b229c38d6a9a5e701a51487dd4ff7f51ea21869a5d433827aeb3`.
+The producer/consumer headers are byte-identical. Unit tests pass locally and
+in each guest.
+
+Native PCI lookup during efidrm's early module initialization returned
+`no-device` even though the function appeared later as `vgapci0`. The
+`hw.efidrm_bootgpu_status` read therefore revalidates against post-enumeration
+FreeBSD PCI state and clears stale results first. A real hand-off must similarly
+perform HOWN-6 validation at its early-`rc` point, not assume module-load PCI
+topology is complete.
+
+**Remaining ownership work.** No ownership state machine, `gpu-handoff` rc step,
+`test/gpufixture`, native attach, or formal `KEEP_EFI` event exists. These are
+metadata-level GH-16/GH-17 fixtures, not completion of their full HTEST
+ownership scenarios. GH-04, GH-09, GH-10 and full GH-17 remain release blockers.
+No host files, loaded host module, boot environment or boot configuration was
+changed.

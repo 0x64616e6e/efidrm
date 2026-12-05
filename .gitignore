@@ -17,6 +17,10 @@ test/efidrm-stress
 test/efidrm-evqtest
 test/efidrm-authtest
 test/efidrm-faulttest
+test/efidrm-bootgpu-test
+kmod/bus_if.h
+kmod/device_if.h
+kmod/pci_if.h
 test/card0fixture/machine
 test/card0fixture/x86
 test/card0fixture/i386

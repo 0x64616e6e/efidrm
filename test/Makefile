@@ -1,8 +1,8 @@
 PROGS=	efidrm-test efidrm-fbtest efidrm-evtest efidrm-gemtest \
 	efidrm-evqtest efidrm-authtest efidrm-stress \
-	efidrm-faulttest
+	efidrm-faulttest efidrm-bootgpu-test
 MAN=
-CFLAGS+= -I/usr/local/include -I/usr/local/include/libdrm
+CFLAGS+= -I/usr/local/include -I/usr/local/include/libdrm -I../kmod
 LDADD+= -L/usr/local/lib -ldrm
 LDADD.efidrm-stress= -lpthread
 LDADD.efidrm-evqtest= -lpthread
