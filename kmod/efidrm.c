@@ -249,6 +249,8 @@ efidrm_handoff_request(const struct efidrm_handoff_ops *ops, void *arg)
 	busy = sc->open_count != 0 || sc->prime_count != 0 ||
 	    sc->master != NULL || !LIST_EMPTY(&sc->files);
 	mtx_unlock(&sc->lock);
+	if (!busy && sc->handoff_delay > 0)
+		pause("efidrmho", sc->handoff_delay);
 	if (busy)
 		goto busy;
 	mtx_lock(&sc->gem_lock);
@@ -414,6 +416,9 @@ efidrm_load(void)
 	SYSCTL_ADD_INT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
 	    "efidrm_handoff_error", CTLFLAG_RD, &sc->handoff_error, 0,
 	    "Most recent display hand-off result");
+	SYSCTL_ADD_INT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_handoff_delay", CTLFLAG_RW, &sc->handoff_delay, 0,
+	    "Guest-only quiescing-window delay in ticks");
 
 	printf("efidrm: /dev/%s ready (native EFI KMS)\n",
 	    devtoname(sc->dev));

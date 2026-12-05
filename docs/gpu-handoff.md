@@ -1,10 +1,10 @@
 # Native GPU hand-off specification
 
-Status: **guest-only metadata and ownership core implemented; production
-hand-off not implemented** (originally specified 2026-11-29; revised
-2026-12-05). This is a design contract for a future production ownership
-transition. It does not describe a working early-`rc` hand-off and authorizes no
-host boot-configuration change.
+Status: **guest ownership core and early-rc failure paths implemented;
+GPU_ACTIVE production hand-off pending** (originally specified 2026-11-29;
+revised 2026-12-05). This is a design contract for a future production ownership
+transition with a verified native KMS driver. It authorizes no host
+boot-configuration change.
 
 The keywords MUST, MUST NOT, SHOULD, and MAY are normative. Requirements use
 HOWN (ownership), HMETA (loader metadata), HRC (early userspace), and HTEST
@@ -402,6 +402,42 @@ No `gpu touch` event may appear without a preceding `efi quiesced`, and no
 `greetd start` may appear after `gpu failed` without a successful
 `efi restored` event.
 
+### HRC-4: versioned event/result artifacts
+
+The native early-`rc` service writes `/var/run/gpu-handoff/events.log` and a
+separate `/var/run/gpu-handoff/result`. The event log is UTF-8 text with one
+record per line:
+
+```text
+HRC1 <decimal-sequence> <event> [<detail>]
+```
+
+Sequence numbers start at one and increase by exactly one with no gaps. Event
+names are `handoff_begin`, `efi_quiesced`, `gpu_touch`, `gpu_ready`, `gpu_failed`,
+`efi_restored`, and `greetd_start`; they correspond respectively to the display
+forms in HRC-3. Details are diagnostic and do not affect ordering validation.
+The result file contains exactly `GPU_ACTIVE`, `KEEP_EFI`, or `RECOVERY`.
+
+Protocol invariants are:
+
+- `handoff_begin` is first and unique;
+- `efi_quiesced` precedes every `gpu_touch` and `gpu_ready`;
+- `efi_restored` after `gpu_touch` is forbidden;
+- `greetd_start` requires a preceding `gpu_ready` or `efi_restored`;
+- `GPU_ACTIVE` requires `gpu_ready` and `greetd_start`;
+- `KEEP_EFI` requires `greetd_start`, no `gpu_touch`, and either `efi_restored`
+  or no attempted quiescence;
+- `RECOVERY` requires `gpu_failed` and forbids `gpu_ready`, `greetd_start`, and
+  post-touch `efi_restored`.
+
+The service is disabled by default. A missing driver or a pre-touch failure
+produces `KEEP_EFI`, restarts bootscreen when necessary, and starts greetd. A
+post-touch failure or missing native KMS device after touch produces `RECOVERY`
+and disables greetd until administrator recovery. The `GPU_ACTIVE` branch MUST
+verify native card0 and its probe before emitting `gpu_ready`; a framebuffer-only
+fixture is not sufficient. `tools/check-gpu-handoff.py` validates these artifacts
+in the guest acceptance suite.
+
 ## 5. Native-driver userspace contract
 
 The first native driver SHOULD implement the existing small legacy-KMS subset
@@ -483,20 +519,26 @@ so neither full HTEST scenario is marked complete. The 31 standalone malformed
 input/range checks and exact build hashes are recorded in `PLAN.md`.
 
 **Current ownership-core coverage (2026-12-05).** A sleeping-lock serialized
-request path now implements active, quiescing, quiesced, attaching, gpu-active,
-and recovery states; rejects opens/mappings during quiescence; requires zero
+request path implements active, quiescing, quiesced, attaching, gpu-active, and
+recovery states; rejects opens/mappings during quiescence; requires zero
 opens/PRIME/master/driver allocations; withdraws card0; unmaps `fb_va`;
 revalidates HMETA/BAR containment; and restores card0 plus the framebuffer after
 a pre-touch failure. GH-03 (9 checks), GH-04 (17 checks, including `/dev/mem`
-pixel isolation), and GH-08 (7 checks, a complete efidrm smoke test, and a
-3-check later success) pass in separate full-boot guests. Their native fixture
-frames were visually reviewed.
+pixel isolation), GH-08 (7 checks, a complete efidrm smoke test, and a 3-check
+later success), GH-09 (6 checks), GH-10 (6 checks with eight racers), and GH-11
+(14 checks with a deterministic quiescing window) pass in separate full-boot
+guests. Their native fixture frames were visually reviewed.
 
-This coverage is manually requested after stopping the guest greeter. It does
-not implement the early-`rc` `gpu-handoff` step, console/bootscreen arbitration,
-native KMS cdev publication, πWM on the fixture, or formal HRC events. GH-09,
-GH-10, GH-11 and the other complete HTEST scenarios remain open; GH-09 and GH-10
-are still release blockers.
+The early-`rc` service and HRC1 artifacts additionally pass no-driver and
+pre-touch `KEEP_EFI` boots with normal πWM, plus a post-touch `RECOVERY` boot
+with no greetd/πWM and no efidrm restoration. The recovery frame was reviewed.
+A root-only quiescing delay used by GH-11 defaults to zero.
+
+Native KMS cdev publication, πWM on the fixture, and a `GPU_ACTIVE` boot remain
+open. The current fixture cannot emit `gpu_ready` because it has no native KMS
+card0. GH-02, GH-05, GH-12 through GH-15, GH-18, and the full metadata ownership
+variants of GH-16/GH-17 remain incomplete. No production host hand-off is
+authorized.
 
 ### HTEST-3: common assertions
 

@@ -168,6 +168,7 @@ struct efidrm_softc {
 	bool		 quiesce_pending;
 	uint32_t	 handoff_requests;
 	int		 handoff_error;
+	int		 handoff_delay;
 
 	/* Events (step 3): the queues are per open, the counter is the
 	 * CRTC's. */

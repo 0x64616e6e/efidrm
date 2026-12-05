@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,11 +36,17 @@ request_handoff(void)
 }
 
 static int
+set_int(const char *name, int value)
+{
+
+	return (sysctlbyname(name, NULL, NULL, &value, sizeof(value)));
+}
+
+static int
 set_fail_before(int value)
 {
 
-	return (sysctlbyname("hw.gpufixture_fail_before", NULL, NULL, &value,
-	    sizeof(value)));
+	return (set_int("hw.gpufixture_fail_before", value));
 }
 
 static int
@@ -207,6 +214,114 @@ test_pretouch(void)
 }
 
 static void
+test_posttouch(void)
+{
+	int error, touched;
+
+	CHECK(set_int("hw.gpufixture_fail_after", 1) == 0,
+	    "arm post-touch failure");
+	errno = 0;
+	error = request_handoff();
+	CHECK(error != 0 && errno == ENXIO, "native attach reports post-touch failure");
+	CHECK(state_is("recovery"), "post-touch failure enters recovery");
+	CHECK(get_int("hw.gpufixture_touched", &touched) == 0 && touched == 1,
+	    "native touch occurred before failure");
+	errno = 0;
+	CHECK(open("/dev/dri/card0", O_RDWR | O_CLOEXEC) < 0,
+	    "recovery does not republish efidrm card0");
+	errno = 0;
+	error = request_handoff();
+	CHECK(error != 0 && errno == ENODEV, "recovery rejects another attach");
+}
+
+struct request_result {
+	int error;
+	int reason;
+};
+
+static void *
+request_thread(void *arg)
+{
+	struct request_result *result = arg;
+
+	errno = 0;
+	result->error = request_handoff();
+	result->reason = errno;
+	return (NULL);
+}
+
+static void
+test_race(void)
+{
+	pthread_t threads[8];
+	struct request_result results[8];
+	int attaches, created = 0, i, requests, successes = 0, refused = 0;
+
+	for (i = 0; i < 8; i++) {
+		results[i].error = results[i].reason = 0;
+		if (pthread_create(&threads[i], NULL, request_thread, &results[i]) == 0)
+			created++;
+	}
+	CHECK(created == 8, "eight request racers started");
+	for (i = 0; i < created; i++)
+		pthread_join(threads[i], NULL);
+	for (i = 0; i < created; i++) {
+		if (results[i].error == 0)
+			successes++;
+		else if (results[i].reason == EBUSY || results[i].reason == EALREADY)
+			refused++;
+	}
+	CHECK(successes == 1, "exactly one request succeeds");
+	CHECK(refused == created - 1, "all losers get EBUSY or EALREADY");
+	CHECK(state_is("gpu-active"), "raced requests finish gpu-active");
+	CHECK(get_int("hw.gpufixture_attaches", &attaches) == 0 && attaches == 1,
+	    "native attach runs exactly once");
+	CHECK(get_int("hw.efidrm_handoff_requests", &requests) == 0 && requests == 8,
+	    "all eight requests are accounted");
+}
+
+static void
+test_open_race(void)
+{
+	pthread_t thread;
+	struct request_result result;
+	int error, fd = -1, i, touched;
+
+	CHECK(set_fail_before(1) == 0, "arm pre-touch failure for open race");
+	CHECK(set_int("hw.efidrm_handoff_delay", 50) == 0,
+	    "open the deterministic quiescing window");
+	result.error = result.reason = 0;
+	CHECK(pthread_create(&thread, NULL, request_thread, &result) == 0,
+	    "start delayed hand-off request");
+	for (i = 0; i < 1000 && !state_is("quiescing"); i++)
+		usleep(1000);
+	CHECK(state_is("quiescing"), "request reached quiescing state");
+	errno = 0;
+	fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+	error = errno;
+	CHECK(fd < 0 && error == EBUSY, "new open races quiescence and gets EBUSY");
+	if (fd >= 0)
+		close(fd);
+	pthread_join(thread, NULL);
+	CHECK(result.error != 0 && result.reason == ENXIO,
+	    "delayed request completes its pre-touch failure");
+	CHECK(state_is("efi-active"), "open race leaves restored efidrm active");
+	CHECK(set_int("hw.efidrm_handoff_delay", 0) == 0,
+	    "close the test quiescing window");
+	CHECK(set_fail_before(0) == 0, "allow close/retry success");
+	fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0, "restored card0 still opens");
+	if (fd >= 0) {
+		check_resources(fd);
+		close(fd);
+	}
+	CHECK(request_handoff() == 0, "close and retry succeeds after open race");
+	CHECK(state_is("gpu-active"), "open race retry reaches gpu-active");
+	CHECK(get_int("hw.gpufixture_touched", &touched) == 0 && touched == 1,
+	    "open race retry touches native fixture once");
+}
+
+static void
 test_retry(void)
 {
 	int touched;
@@ -223,8 +338,11 @@ main(int argc, char **argv)
 
 	if (argc != 2 || (strcmp(argv[1], "open") != 0 &&
 	    strcmp(argv[1], "mapping") != 0 && strcmp(argv[1], "pretouch") != 0 &&
-	    strcmp(argv[1], "retry") != 0)) {
-		fprintf(stderr, "usage: %s open|mapping|pretouch|retry\n", argv[0]);
+	    strcmp(argv[1], "retry") != 0 && strcmp(argv[1], "posttouch") != 0 &&
+	    strcmp(argv[1], "race") != 0 && strcmp(argv[1], "open-race") != 0)) {
+		fprintf(stderr,
+		    "usage: %s open|mapping|pretouch|retry|posttouch|race|open-race\n",
+		    argv[0]);
 		return (1);
 	}
 	if (strcmp(argv[1], "open") == 0)
@@ -233,6 +351,12 @@ main(int argc, char **argv)
 		test_mapping();
 	else if (strcmp(argv[1], "pretouch") == 0)
 		test_pretouch();
+	else if (strcmp(argv[1], "posttouch") == 0)
+		test_posttouch();
+	else if (strcmp(argv[1], "race") == 0)
+		test_race();
+	else if (strcmp(argv[1], "open-race") == 0)
+		test_open_race();
 	else
 		test_retry();
 	printf("efidrm-handoff-test %s: %d checks, %d failures\n", argv[1],

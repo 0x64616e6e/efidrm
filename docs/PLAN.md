@@ -28,7 +28,7 @@ bring-up; only ttyv0 is reserved for the graphical session.
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc`, `ccf37a7` |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | `5af5404` |
 | 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
-| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **guest core done** 2026-12-05; production hand-off pending | [gpu-handoff.md](gpu-handoff.md) |
+| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **guest failure paths done** 2026-12-05; native GPU_ACTIVE pending | [gpu-handoff.md](gpu-handoff.md) |
 
 ## Step 0 — done
 
@@ -657,14 +657,14 @@ boot, and an authenticated πWM session owns exactly two 1920x1080 buffers
 (16,588,800 bytes). kldstat contains no amdgpu or Linux compatibility module,
 and `/var/crash` still contains no new dump.
 
-## Step 6 — guest ownership core implemented; production hand-off pending
+## Step 6 — guest ownership and early-rc failure paths implemented
 
 [gpu-handoff.md](gpu-handoff.md) is the formal contract for a future
 efidrm → native FreeBSD GPU ownership transition. The metadata producer,
-strict consumer, read-only BAR discovery, and manually triggered guest ownership
-core below are implemented; the early-`rc` production state machine integration
-is not. The target remains a single pre-greeter ownership transfer, not a live
-πWM session migration.
+strict consumer, read-only BAR discovery, guest ownership core, and early-`rc`
+`KEEP_EFI`/`RECOVERY` paths below are implemented. A verified native KMS
+`GPU_ACTIVE` transition is not. The target remains a single pre-greeter ownership
+transfer, not a live πWM session migration.
 
 The specification includes:
 
@@ -754,10 +754,43 @@ Tested efidrm SHA-256:
 Tested fixture SHA-256:
 `b48ef2dfe5aa4d0bbd8fa9e45ee39937a71a31adad6f34898cdbe24ce939c454`.
 
-**Remaining production work.** No early-`rc` `gpu-handoff` service, formal HRC
-event/result protocol, console/bootscreen arbitration, native KMS cdev, πWM on
-fixture, mock PCI identity injection, or real native driver exists. GH-09
-(post-touch recovery), GH-10 (request race), GH-11 (open race) and the remaining
-full HTEST scenarios are open; GH-09 and GH-10 remain release blockers. The
-fixture is guest-only. No host files, loaded host module, boot environment or
-boot configuration was changed.
+**GH-09/GH-10/GH-11 and early-rc HRC — verified 2026-12-05.**
+GH-09 passes 6 checks: post-touch failure enters recovery, touch is recorded,
+card0 is not republished, a second attach returns `ENODEV`, fixture/efidrm unload
+is refused, and shutdown is clean. GH-10 starts eight simultaneous requests;
+6 checks prove one success, seven `EBUSY`/`EALREADY` losers, one attach, and eight
+accounted requests. GH-11 uses a zero-by-default root-only 50-tick test delay;
+14 checks prove a racing open receives `EBUSY`, pre-touch restoration leaves
+working GETRESOURCES, and close/retry later succeeds.
+
+The native `gpu_handoff` rc service runs after `LOGIN` and before
+`bootscreen_display`/greetd. `gpu-handoffctl` issues the request. The service
+writes versioned, contiguous HRC1 events and a separate result file, and
+`check-gpu-handoff.py` independently validates ordering:
+
+- no driver: `handoff_begin,gpu_failed,efi_restored,greetd_start`, `KEEP_EFI`,
+  no fixture loaded and normal πWM;
+- pre-touch: `handoff_begin,efi_quiesced,gpu_failed,efi_restored,greetd_start`,
+  `KEEP_EFI`, zero touch and normal πWM;
+- post-touch: `handoff_begin,efi_quiesced,gpu_touch,gpu_failed`, `RECOVERY`,
+  no card0/greetd/πWM and no efidrm restoration.
+
+Every case also passes the complete loader/menu, resolution/recovery, early-`rc`,
+metadata and hand-off assertions applicable to its result. The post-touch native
+checkerboard was visually reviewed. Recovery disables greetd until administrator
+intervention; guest cleanup restores `greetd_enable=YES` and removes the test
+service/configuration.
+
+Final tested efidrm SHA-256:
+`394ba028ca5ebffdd8c7189fcb0f2f7ea9fa3af519595172d6ad368cf07835e3`.
+Fixture SHA-256 remains
+`b48ef2dfe5aa4d0bbd8fa9e45ee39937a71a31adad6f34898cdbe24ce939c454`.
+Static `gpu-handoffctl` SHA-256:
+`6b0602350fcfb3d5c3ea544a610d78262a07c1e942216636f8db99bd4ea80560`.
+
+**Remaining GPU_ACTIVE work.** The fixture has no native KMS card0, so the
+service correctly refuses to emit `gpu_ready`. Native KMS publication, πWM on a
+native fixture, a successful `GPU_ACTIVE` HRC boot, a real native driver, and
+GH-02/GH-05/GH-12 through GH-15/GH-18 remain open. Full GH-16/GH-17 ownership
+variants are also pending. No host files, loaded host module, boot environment
+or boot configuration was changed.
