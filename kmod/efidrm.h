@@ -29,10 +29,12 @@
 #define EFIDRM_H
 
 #include "efidrm_abi.h"
+#include "efidrm_handoff.h"
 #include "este_bootgpu.h"
 
 #include <sys/sysctl.h>
 #include <sys/selinfo.h>
+#include <sys/sx.h>
 
 /* The EFI framebuffer description handed over by the loader. */
 struct efidrm_fb {
@@ -48,6 +50,16 @@ struct efidrm_fb {
 };
 
 struct efidrm_softc;
+
+enum efidrm_handoff_state {
+	EFIDRM_DISPLAY_EFI_ACTIVE = 0,
+	EFIDRM_DISPLAY_QUIESCING,
+	EFIDRM_DISPLAY_EFI_QUIESCED,
+	EFIDRM_DISPLAY_GPU_ATTACHING,
+	EFIDRM_DISPLAY_GPU_ACTIVE,
+	EFIDRM_DISPLAY_RECOVERY,
+};
+
 struct vm_object;
 struct vm_page;
 
@@ -150,6 +162,12 @@ struct efidrm_softc {
 	char		 bootgpu_status[32];
 	char		 bootgpu_pci[32];
 	char		 bootgpu_test[16];
+
+	struct sx	 handoff_lock;
+	enum efidrm_handoff_state handoff_state;
+	bool		 quiesce_pending;
+	uint32_t	 handoff_requests;
+	int		 handoff_error;
 
 	/* Events (step 3): the queues are per open, the counter is the
 	 * CRTC's. */

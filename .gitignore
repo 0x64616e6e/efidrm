@@ -18,10 +18,14 @@ test/efidrm-evqtest
 test/efidrm-authtest
 test/efidrm-faulttest
 test/efidrm-bootgpu-test
+test/efidrm-handoff-test
 kmod/bus_if.h
 kmod/device_if.h
 kmod/pci_if.h
 test/card0fixture/machine
+test/gpufixture/machine
+test/gpufixture/x86
+test/gpufixture/i386
 test/card0fixture/x86
 test/card0fixture/i386
 kmod/machine

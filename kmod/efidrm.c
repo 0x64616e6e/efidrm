@@ -98,7 +98,7 @@ efidrm_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
 	TAILQ_INIT(&ef->events);
 
 	mtx_lock(&sc->lock);
-	if (sc->unload_pending) {
+	if (sc->unload_pending || sc->quiesce_pending) {
 		mtx_unlock(&sc->lock);
 		free(ef, M_DEVBUF);
 		return (EBUSY);
@@ -156,6 +156,158 @@ efidrm_probe_fb(struct efidrm_softc *sc)
 	    (uintmax_t)sc->fb.addr, (uintmax_t)sc->fb.size);
 }
 
+static const char *
+efidrm_handoff_state_name(enum efidrm_handoff_state state)
+{
+	static const char *const names[] = {
+		"efi-active", "quiescing", "efi-quiesced", "gpu-attaching",
+		"gpu-active", "recovery"
+	};
+
+	if ((unsigned int)state >= sizeof(names) / sizeof(names[0]))
+		return ("unknown");
+	return (names[state]);
+}
+
+static int
+efidrm_handoff_state_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct efidrm_softc *sc = arg1;
+	char name[24];
+
+	mtx_lock(&sc->lock);
+	strlcpy(name, efidrm_handoff_state_name(sc->handoff_state), sizeof(name));
+	mtx_unlock(&sc->lock);
+	return (sysctl_handle_string(oidp, name, sizeof(name), req));
+}
+
+static void
+efidrm_handoff_set_state(struct efidrm_softc *sc,
+    enum efidrm_handoff_state state)
+{
+
+	mtx_lock(&sc->lock);
+	sc->handoff_state = state;
+	mtx_unlock(&sc->lock);
+}
+
+static int
+efidrm_handoff_restore(struct efidrm_softc *sc)
+{
+	int error;
+
+	if (sc->fb_va == NULL)
+		sc->fb_va = pmap_mapdev_attr(sc->fb.addr, sc->fb.size,
+		    VM_MEMATTR_WRITE_COMBINING);
+	if (sc->fb_va == NULL)
+		goto recovery;
+	error = make_dev_p(MAKEDEV_WAITOK | MAKEDEV_CHECKNAME, &sc->dev,
+	    &efidrm_cdevsw, 0, UID_ROOT, GID_VIDEO, 0660, "dri/card0");
+	if (error != 0) {
+		pmap_unmapdev(sc->fb_va, sc->fb.size);
+		sc->fb_va = NULL;
+		goto recovery;
+	}
+	sc->dev->si_drv1 = sc;
+	mtx_lock(&sc->lock);
+	sc->quiesce_pending = false;
+	sc->handoff_state = EFIDRM_DISPLAY_EFI_ACTIVE;
+	mtx_unlock(&sc->lock);
+	return (0);
+
+recovery:
+	efidrm_handoff_set_state(sc, EFIDRM_DISPLAY_RECOVERY);
+	return (ENODEV);
+}
+
+int
+efidrm_handoff_request(const struct efidrm_handoff_ops *ops, void *arg)
+{
+	struct efidrm_softc *sc = &efidrm_softc;
+	struct efidrm_handoff_fb fb;
+	bool busy, touched = false;
+	int error, restore_error;
+
+	if (ops == NULL || ops->attach == NULL)
+		return (EINVAL);
+	sx_xlock(&sc->handoff_lock);
+	sc->handoff_requests++;
+	mtx_lock(&sc->lock);
+	if (sc->handoff_state != EFIDRM_DISPLAY_EFI_ACTIVE) {
+		error = sc->handoff_state == EFIDRM_DISPLAY_GPU_ACTIVE ? EALREADY :
+		    sc->handoff_state == EFIDRM_DISPLAY_RECOVERY ? ENODEV : EBUSY;
+		mtx_unlock(&sc->lock);
+		goto out;
+	}
+	if (!sc->fb_valid) {
+		mtx_unlock(&sc->lock);
+		error = ENODEV;
+		goto out;
+	}
+	sc->quiesce_pending = true;
+	sc->handoff_state = EFIDRM_DISPLAY_QUIESCING;
+	busy = sc->open_count != 0 || sc->prime_count != 0 ||
+	    sc->master != NULL || !LIST_EMPTY(&sc->files);
+	mtx_unlock(&sc->lock);
+	if (busy)
+		goto busy;
+	mtx_lock(&sc->gem_lock);
+	busy = !LIST_EMPTY(&sc->fbs) || sc->cur_fb != NULL || sc->gem_bytes != 0;
+	mtx_unlock(&sc->gem_lock);
+	if (busy)
+		goto busy;
+
+	if (sc->dev != NULL) {
+		destroy_dev(sc->dev);
+		sc->dev = NULL;
+	}
+	if (sc->fb_va != NULL) {
+		pmap_unmapdev(sc->fb_va, sc->fb.size);
+		sc->fb_va = NULL;
+	}
+	efidrm_handoff_set_state(sc, EFIDRM_DISPLAY_EFI_QUIESCED);
+	efidrm_probe_bootgpu(sc);
+	if (!sc->bootgpu_bar_valid) {
+		error = ENODEV;
+		restore_error = efidrm_handoff_restore(sc);
+		if (restore_error != 0)
+			error = restore_error;
+		goto out;
+	}
+	fb.addr = sc->fb.addr;
+	fb.size = sc->fb.size;
+	fb.width = sc->fb.width;
+	fb.height = sc->fb.height;
+	fb.stride = sc->fb.stride;
+	efidrm_handoff_set_state(sc, EFIDRM_DISPLAY_GPU_ATTACHING);
+	error = ops->attach(arg, &fb, &touched);
+	if (error == 0 && touched) {
+		efidrm_handoff_set_state(sc, EFIDRM_DISPLAY_GPU_ACTIVE);
+		goto out;
+	}
+	if (error == 0)
+		error = ENODEV;
+	if (!touched) {
+		restore_error = efidrm_handoff_restore(sc);
+		if (restore_error != 0)
+			error = restore_error;
+	} else {
+		efidrm_handoff_set_state(sc, EFIDRM_DISPLAY_RECOVERY);
+	}
+	goto out;
+
+busy:
+	mtx_lock(&sc->lock);
+	sc->quiesce_pending = false;
+	sc->handoff_state = EFIDRM_DISPLAY_EFI_ACTIVE;
+	mtx_unlock(&sc->lock);
+	error = EBUSY;
+out:
+	sc->handoff_error = error;
+	sx_xunlock(&sc->handoff_lock);
+	return (error);
+}
+
 static int
 efidrm_load(void)
 {
@@ -167,6 +319,8 @@ efidrm_load(void)
 	    sizeof(sc->bootgpu_test));
 	mtx_init(&sc->lock, "efidrm", NULL, MTX_DEF);
 	mtx_init(&sc->gem_lock, "efidrm gem", NULL, MTX_DEF);
+	sx_init(&sc->handoff_lock, "efidrm handoff");
+	sc->handoff_state = EFIDRM_DISPLAY_EFI_ACTIVE;
 	sc->locks_initialized = true;
 	LIST_INIT(&sc->fbs);
 	LIST_INIT(&sc->files);
@@ -251,6 +405,15 @@ efidrm_load(void)
 	SYSCTL_ADD_STRING(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
 	    "efidrm_bootgpu_test", CTLFLAG_RD, sc->bootgpu_test,
 	    sizeof(sc->bootgpu_test), "Guest-only validation fault injection");
+	SYSCTL_ADD_PROC(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_handoff_state", CTLTYPE_STRING | CTLFLAG_RD, sc, 0,
+	    efidrm_handoff_state_sysctl, "A", "Serialized display ownership state");
+	SYSCTL_ADD_UINT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_handoff_requests", CTLFLAG_RD, &sc->handoff_requests, 0,
+	    "Display hand-off requests, including refused requests");
+	SYSCTL_ADD_INT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_handoff_error", CTLFLAG_RD, &sc->handoff_error, 0,
+	    "Most recent display hand-off result");
 
 	printf("efidrm: /dev/%s ready (native EFI KMS)\n",
 	    devtoname(sc->dev));
@@ -264,6 +427,11 @@ efidrm_unload(void)
 
 	if (!sc->locks_initialized)
 		return (0);
+	sx_xlock(&sc->handoff_lock);
+	if (sc->handoff_state != EFIDRM_DISPLAY_EFI_ACTIVE) {
+		sx_xunlock(&sc->handoff_lock);
+		return (EBUSY);
+	}
 	mtx_lock(&sc->lock);
 	if (sc->open_count != 0 || sc->prime_count != 0) {
 		uint32_t opens = sc->open_count, primes = sc->prime_count;
@@ -271,6 +439,7 @@ efidrm_unload(void)
 		mtx_unlock(&sc->lock);
 		printf("efidrm: unload refused: %u cdev open(s), %u PRIME fd(s)\n",
 		    opens, primes);
+		sx_xunlock(&sc->handoff_lock);
 		return (EBUSY);
 	}
 	/* Reject an opener that races the actual teardown. */
@@ -302,6 +471,8 @@ efidrm_unload(void)
 	if (sc->locks_initialized) {
 		mtx_destroy(&sc->gem_lock);
 		mtx_destroy(&sc->lock);
+		sx_xunlock(&sc->handoff_lock);
+		sx_destroy(&sc->handoff_lock);
 		sc->locks_initialized = false;
 	}
 	return (0);

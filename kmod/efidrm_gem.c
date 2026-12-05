@@ -407,6 +407,11 @@ efidrm_gem_mmap_single(struct cdev *dev, vm_ooffset_t *offset, vm_size_t size,
 	uint64_t off;
 	int error;
 
+	mtx_lock(&sc->lock);
+	error = sc->quiesce_pending ? EBUSY : 0;
+	mtx_unlock(&sc->lock);
+	if (error != 0)
+		return (error);
 	error = devfs_get_cdevpriv((void **)&ef);
 	if (error != 0)
 		return (error);

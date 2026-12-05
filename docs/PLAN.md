@@ -28,7 +28,7 @@ bring-up; only ttyv0 is reserved for the graphical session.
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc`, `ccf37a7` |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | `5af5404` |
 | 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
-| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **metadata discovery done** 2026-12-05; ownership not implemented | [gpu-handoff.md](gpu-handoff.md) |
+| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **guest core done** 2026-12-05; production hand-off pending | [gpu-handoff.md](gpu-handoff.md) |
 
 ## Step 0 — done
 
@@ -657,13 +657,14 @@ boot, and an authenticated πWM session owns exactly two 1920x1080 buffers
 (16,588,800 bytes). kldstat contains no amdgpu or Linux compatibility module,
 and `/var/crash` still contains no new dump.
 
-## Step 6 — metadata discovery implemented; native GPU ownership pending
+## Step 6 — guest ownership core implemented; production hand-off pending
 
 [gpu-handoff.md](gpu-handoff.md) is the formal contract for a future
 efidrm → native FreeBSD GPU ownership transition. The metadata producer,
-strict consumer and read-only BAR discovery below are implemented; the
-ownership state machine is not. The target remains a single pre-greeter
-ownership transfer, not a live πWM session migration.
+strict consumer, read-only BAR discovery, and manually triggered guest ownership
+core below are implemented; the early-`rc` production state machine integration
+is not. The target remains a single pre-greeter ownership transfer, not a live
+πWM session migration.
 
 The specification includes:
 
@@ -719,9 +720,44 @@ FreeBSD PCI state and clears stale results first. A real hand-off must similarly
 perform HOWN-6 validation at its early-`rc` point, not assume module-load PCI
 topology is complete.
 
-**Remaining ownership work.** No ownership state machine, `gpu-handoff` rc step,
-`test/gpufixture`, native attach, or formal `KEEP_EFI` event exists. These are
-metadata-level GH-16/GH-17 fixtures, not completion of their full HTEST
-ownership scenarios. GH-04, GH-09, GH-10 and full GH-17 remain release blockers.
-No host files, loaded host module, boot environment or boot configuration was
-changed.
+**Ownership core — verified in bhyve 2026-12-05.**
+`kmod/efidrm_handoff.h` exposes a kernel-only attach callback. efidrm serializes
+requests with an `sx` lock because native attach and restoration may sleep. The
+request path rejects new opens and mappings, requires zero opens/PRIME/master/
+framebuffers/current scanout/driver GEM bytes, withdraws card0, unmaps `fb_va`,
+revalidates HMETA/BAR containment, and transitions through quiescing, quiesced,
+attaching, gpu-active or recovery. A pre-touch error remaps the framebuffer and
+recreates card0; a post-touch error cannot re-enable efidrm. Terminal states and
+unload races return busy/already errors rather than restoring implicitly.
+
+Three separate full-boot guests passed, each after the complete existing loader,
+menu, resolution/recovery, early-`rc`, metadata and πWM suite:
+
+- **GH-03:** 9 checks. An open fd makes the request `EBUSY`, leaves working KMS,
+  and closing permits success; card0 stays withdrawn and fixture touch is one.
+- **GH-04:** 17 checks. A mapping survives handle destruction and close,
+  `hw.efidrm_buf_bytes` is zero, hand-off succeeds, detached RAM stays readable/
+  writable, and `/dev/mem` before/after comparison proves its writes do not alter
+  native scanout.
+- **GH-08/pre-touch:** 7 checks prove failure, no touch, restored state/card0 and
+  GETRESOURCES. The complete `efidrm-test` then passes, and a later 3-check retry
+  reaches gpu-active with two total attach attempts.
+
+`test/gpufixture` never writes GPU registers. Its native frame is a distinct
+orange/blue checkerboard. `handoff-open.png`, `handoff-mapping.png` and
+`handoff-pretouch.png` were reviewed and contain no stale desktop pixels. Guest
+greeter teardown uses a bounded service stop plus explicit process cleanup after
+an unbounded `pwait` stalled the first GH-04 attempt before its mapping test.
+
+Tested efidrm SHA-256:
+`937409e9fc36a55d07efc601960a38612a12c8e54bd3e083374f4685b7c0a7b8`.
+Tested fixture SHA-256:
+`b48ef2dfe5aa4d0bbd8fa9e45ee39937a71a31adad6f34898cdbe24ce939c454`.
+
+**Remaining production work.** No early-`rc` `gpu-handoff` service, formal HRC
+event/result protocol, console/bootscreen arbitration, native KMS cdev, πWM on
+fixture, mock PCI identity injection, or real native driver exists. GH-09
+(post-touch recovery), GH-10 (request race), GH-11 (open race) and the remaining
+full HTEST scenarios are open; GH-09 and GH-10 remain release blockers. The
+fixture is guest-only. No host files, loaded host module, boot environment or
+boot configuration was changed.

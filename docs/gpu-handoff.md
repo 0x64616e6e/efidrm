@@ -1,9 +1,10 @@
 # Native GPU hand-off specification
 
-Status: **metadata discovery implemented; ownership hand-off not implemented**
-(originally specified 2026-11-29; revised 2026-12-05). This is a design contract
-for a future ownership transition. It does not describe a working hand-off and
-authorizes no host boot-configuration change.
+Status: **guest-only metadata and ownership core implemented; production
+hand-off not implemented** (originally specified 2026-11-29; revised
+2026-12-05). This is a design contract for a future production ownership
+transition. It does not describe a working early-`rc` hand-off and authorizes no
+host boot-configuration change.
 
 The keywords MUST, MUST NOT, SHOULD, and MAY are normative. Requirements use
 HOWN (ownership), HMETA (loader metadata), HRC (early userspace), and HTEST
@@ -417,9 +418,11 @@ modesetting implementation rather than to the hand-off protocol.
 
 ### HTEST-1: fixture
 
-`test/gpufixture` is a future test-only native kmod. It MUST NOT be installed on
-the physical host and MUST NOT claim to validate a real GPU driver. It models
-ownership, metadata, failure, and userspace ordering in a UEFI bhyve guest.
+`test/gpufixture` is a test-only native kmod. It MUST NOT be installed on
+the physical host and MUST NOT claim to validate a real GPU driver. The complete
+fixture models ownership, metadata, failure, and userspace ordering in a UEFI
+bhyve guest; the current vertical slice implements only the subset recorded in
+`PLAN.md`.
 
 The fixture:
 
@@ -478,6 +481,22 @@ the identity and range portions of GH-16/GH-17 only. There is no ownership
 request, formal `KEEP_EFI` result, restoration state machine, or native attach,
 so neither full HTEST scenario is marked complete. The 31 standalone malformed
 input/range checks and exact build hashes are recorded in `PLAN.md`.
+
+**Current ownership-core coverage (2026-12-05).** A sleeping-lock serialized
+request path now implements active, quiescing, quiesced, attaching, gpu-active,
+and recovery states; rejects opens/mappings during quiescence; requires zero
+opens/PRIME/master/driver allocations; withdraws card0; unmaps `fb_va`;
+revalidates HMETA/BAR containment; and restores card0 plus the framebuffer after
+a pre-touch failure. GH-03 (9 checks), GH-04 (17 checks, including `/dev/mem`
+pixel isolation), and GH-08 (7 checks, a complete efidrm smoke test, and a
+3-check later success) pass in separate full-boot guests. Their native fixture
+frames were visually reviewed.
+
+This coverage is manually requested after stopping the guest greeter. It does
+not implement the early-`rc` `gpu-handoff` step, console/bootscreen arbitration,
+native KMS cdev publication, πWM on the fixture, or formal HRC events. GH-09,
+GH-10, GH-11 and the other complete HTEST scenarios remain open; GH-09 and GH-10
+are still release blockers.
 
 ### HTEST-3: common assertions
 

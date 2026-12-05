@@ -180,9 +180,12 @@ kmod/efidrm_gem.c    VM-object dumb buffers, per-open handles, d_mmap_single,
                      PRIME
 kmod/efidrm_event.c  per-open event queues, read, poll/select readiness
 kmod/efidrm_bootgpu.c strict HMETA parsing and read-only native PCI/BAR discovery
+kmod/efidrm_handoff.h kernel-only serialized ownership/attach callback contract
 kmod/este_bootgpu.h  fixed HMETA v1 layout, parser and range validation
 test/efidrm-test.c   libdrm startup/ABI smoke test
 test/efidrm-bootgpu-test.c standalone HMETA v1 malformed-input/range tests
+test/efidrm-handoff-test.c guest GH-03/GH-04/pre-touch/retry ownership checks
+test/gpufixture/       guest-only native attach/touch and framebuffer fixture
 test/efidrm-fbtest.c pixel proof via /dev/mem (+ copy timing)
 test/efidrm-evtest.c 240-flip poll/event ABI regression test
 test/efidrm-evqtest.c per-open event queue and cap regression test
