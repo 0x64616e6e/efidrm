@@ -1,10 +1,9 @@
 # Native GPU hand-off specification
 
-Status: **native bhyve PCI reference hand-off and guest lifecycle implemented;
-physical GPU hardware hand-off pending** (originally specified 2026-11-29;
-revised 2026-12-05). This is a design contract for future production ownership
-transitions with physical GPU hardware. It authorizes no host boot-configuration
-change.
+Status: **guest ownership contract and native bhyve PCI reference implemented;
+Ellesmere physical display-engine driver started** (originally specified
+2026-11-29; revised 2026-12-05). Physical GPU display timing, vblank and host
+hand-off remain future work. No host boot-configuration change is authorized.
 
 The keywords MUST, MUST NOT, SHOULD, and MAY are normative. Requirements use
 HOWN (ownership), HMETA (loader metadata), HRC (early userspace), and HTEST
@@ -561,9 +560,19 @@ no card0. PCI success and native 1600x900 modes pass the real probe, GPU_ACTIVE,
 πWM, unprivileged sessions, and fresh vgapci/efidrm reboots. The final full-menu
 suite passes with `bhyvefb_status=kms-ready` and one newbus attempt.
 
+Full GH-16/GH-17 ownership variants now pass as real HRC requests. Missing PCI
+identity, forced outside-BAR validation, and validly encoded wrong-function
+metadata all record one efidrm quiescence, make zero bhyvefb/newbus attempts,
+restore vgapci/efidrm, emit `efi_quiesced,gpu_failed,efi_restored,greetd_start`,
+return `KEEP_EFI`, and reach πWM. The wrong-function run includes the complete
+menu/profile suite. Pure range tests continue to cover straddling and overflow
+subcases. `hw.efidrm_handoff_quiesces` lets HRC report quiescence independently
+of driver attach attempts.
+
 Physical GPU register programming, real display timing/vblank, and host hand-off
-remain open. Full GH-16/GH-17 ownership variants are also pending. No production
-host hand-off is authorized.
+remain open. `driver/ellesmere` starts the physical AMD Polaris 20 path with exact
+`1002:6fdf` identity and disabled-by-default BAR 0 VRAM/BAR 5 MMIO ownership; it
+has not attached or accessed registers. No production host hand-off is authorized.
 
 ### HTEST-3: common assertions
 

@@ -93,8 +93,11 @@ core (`gone_in(16)` upstream).
   touch handling, and early-`rc` HRC1 `KEEP_EFI`/`RECOVERY`/`GPU_ACTIVE`
   integration through a native-KMS `test/gpufixture`; `driver/bhyvefb` also
   verifies controlled vgapci detach/reprobe, HMETA/BDF/BAR association, native
-  BAR mapping and PCI GPU_ACTIVE into πWM. Physical GPU hardware hand-off remains
-  open. No current host boot behavior changes.
+  BAR mapping and PCI GPU_ACTIVE into πWM. Full GH-16/GH-17 ownership rejection/
+  restoration variants also pass. `driver/ellesmere` starts the physical AMD
+  Polaris 20 path with exact identity and disabled BAR ownership; physical GPU
+  timing, registers and host hand-off remain open. No current host boot behavior
+  changes.
 - **Immediate flip completion.** No vblank interrupt exists; flips
   complete in the ioctl path, events are queued (see
   [flip-events.md](flip-events.md)).

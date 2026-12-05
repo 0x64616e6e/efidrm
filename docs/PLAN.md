@@ -28,8 +28,9 @@ bring-up; only ttyv0 is reserved for the graphical session.
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc`, `ccf37a7` |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | `5af5404` |
 | 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
-| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **guest KMS/lifecycle done** 2026-12-05; full metadata ownership variants pending | [gpu-handoff.md](gpu-handoff.md) |
+| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **done in bhyve** 2026-12-05 | [gpu-handoff.md](gpu-handoff.md) |
 | 7 | native bhyve PCI driver: controlled vgapci reprobe, BAR mapping, KMS/HRC matrix | **done in bhyve** 2026-12-05 | [gpu-handoff.md](gpu-handoff.md) |
+| 8 | physical AMD Ellesmere display-engine driver | **started** 2026-12-05; build-only, disabled by default | [gpu-handoff.md](gpu-handoff.md) |
 
 ## Step 0 — done
 
@@ -894,6 +895,56 @@ Final driver-aware probe SHA-256:
 `9a2623e147d732794d84dd7dc16b457e04f2fa83edcb4a165c0683f71b5a88ed`.
 
 This verifies a native PCI reference driver on bhyve, not physical GPU register
-programming, hardware mode timing or vblank. Full GH-16/GH-17 ownership variants
-and physical hardware remain open. No host files, loaded host module, boot
-environment or boot configuration was changed.
+programming, hardware mode timing or vblank. No host files, loaded host module,
+boot environment or boot configuration was changed.
+
+## Full GH-16/GH-17 ownership variants — verified 2026-12-05
+
+`hw.efidrm_handoff_quiesces` records completed efidrm quiescence independently of
+native attach attempts. The HRC service uses it to emit `efi_quiesced` even when
+metadata/BAR validation prevents the driver callback. Three real ownership boots
+pass with ordered `handoff_begin,efi_quiesced,gpu_failed,efi_restored,greetd_start`,
+`KEEP_EFI`, restored vgapci/efidrm and normal πWM:
+
+- `pci-no-pci`: HMETA flags 4, no PCI identity, `status=no-pci-id`, zero BAR
+  authorization and zero bhyvefb/newbus attempts (GH-16);
+- `pci-outside-bar`: forced consumer BAR rejection, flags 5, `bar_valid=0`, zero
+  native attempts (GH-17);
+- `pci-wrong-function`: validly encoded hostbridge `0000:00:00.0` instead of the
+  display function, `bar_valid=0`, `bhyvefb_status=idle`, zero newbus attempts.
+  This final run includes the complete menu/profile suite and also covers the
+  wrong-device association requirement.
+
+The 31 standalone checks retain exact start/end straddling, zero-range and
+overflow cases, so the pure malformed-range subtests and real ownership fallback
+are both covered. Final efidrm SHA-256:
+`17dbc6b36bd6abe40361bfe1a0859647c73e59eda6515cc53f098370c9f528ee`.
+Final loader SHA-256:
+`5abb56f91d94d7ec2306c685dc5d3b7103840de19d2a3adb7ece9a1ef9737130`.
+
+## Step 8 — started: physical AMD Ellesmere display-engine driver
+
+Read-only host enumeration identifies the target as `0000:01:00.0`, AMD vendor
+`0x1002`, device `0x6fdf` (Polaris 20 XL/XTR, RX 580 2048SP / RX 590 GME), with
+function 1 providing Ellesmere HDMI audio. The physical display BARs are:
+
+| RID | BAR | Type | Base | Size |
+| --- | --- | --- | --- | --- |
+| `0x10` | 0 | prefetchable 64-bit memory | `0xc0000000` | 256 MiB VRAM |
+| `0x18` | 2 | prefetchable 64-bit memory | `0xd0000000` | 2 MiB |
+| `0x20` | 4 | I/O | `0xe000` | 256 bytes |
+| `0x24` | 5 | 32-bit memory | `0xdfe00000` | 256 KiB MMIO registers |
+
+`driver/ellesmere` follows bhyvefb's native newbus structure with exact
+`1002:6fdf` matching, higher-priority probe and `hw.ellesmere.enable=0` default.
+When explicitly enabled in a future controlled test, attach reserves BAR 0 VRAM
+and BAR 5 MMIO and detach releases them. It currently performs no register reads
+or writes, framebuffer mapping, GPU reset, command submission, KMS publication or
+mode setting, and has not been loaded/attached on the host. Build SHA-256:
+`37113aba04486923f921ebfedaa2dda46e2ba332cb78bcea29e7fd1643e276f1`.
+
+Next work is a read-only identification/design pass for Ellesmere's display
+engine and firmware interfaces, followed by a temporary-BE/one-shot attach test
+with stock recovery. Only after read-only identification is proven should native
+register programming begin through the established HMETA/quiescence/HRC contract.
+No host configuration changed for this milestone.

@@ -36,6 +36,12 @@ driver/bhyvefb/i386
 driver/bhyvefb/bus_if.h
 driver/bhyvefb/device_if.h
 driver/bhyvefb/pci_if.h
+driver/ellesmere/machine
+driver/ellesmere/x86
+driver/ellesmere/i386
+driver/ellesmere/bus_if.h
+driver/ellesmere/device_if.h
+driver/ellesmere/pci_if.h
 test/card0fixture/x86
 test/card0fixture/i386
 kmod/machine

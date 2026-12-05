@@ -199,6 +199,8 @@ test/card0fixture/   name-only kmod for the safe EBUSY/cleanup test
 tools/lab-boot.sh    lab boot installer and backup-based rollback
 driver/bhyvefb/      native bhyve PCI display driver with controlled vgapci
                      detach/reprobe, BAR mapping and native KMS GPU_ACTIVE
+driver/ellesmere/    disabled-by-default physical AMD Polaris 20 display-engine
+                     skeleton with exact 1002:6fdf identity and VRAM/MMIO BARs
 docs/                PLAN.md (living plan), design.md, gem-design.md,
                      flip-events.md, gpu-handoff.md (native hand-off contract
                      and guest ownership-core verification)

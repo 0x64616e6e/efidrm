@@ -268,6 +268,7 @@ efidrm_handoff_request(const struct efidrm_handoff_ops *ops, void *arg)
 		sc->fb_va = NULL;
 	}
 	efidrm_handoff_set_state(sc, EFIDRM_DISPLAY_EFI_QUIESCED);
+	sc->handoff_quiesces++;
 	efidrm_probe_bootgpu(sc);
 	if (!sc->bootgpu_bar_valid) {
 		error = ENODEV;
@@ -413,6 +414,9 @@ efidrm_load(void)
 	SYSCTL_ADD_UINT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
 	    "efidrm_handoff_requests", CTLFLAG_RD, &sc->handoff_requests, 0,
 	    "Display hand-off requests, including refused requests");
+	SYSCTL_ADD_UINT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+	    "efidrm_handoff_quiesces", CTLFLAG_RD, &sc->handoff_quiesces, 0,
+	    "Completed efidrm quiescence transitions");
 	SYSCTL_ADD_INT(&sc->sysctl_ctx, SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
 	    "efidrm_handoff_error", CTLFLAG_RD, &sc->handoff_error, 0,
 	    "Most recent display hand-off result");

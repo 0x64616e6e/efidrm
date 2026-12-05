@@ -167,6 +167,7 @@ struct efidrm_softc {
 	enum efidrm_handoff_state handoff_state;
 	bool		 quiesce_pending;
 	uint32_t	 handoff_requests;
+	uint32_t	 handoff_quiesces;
 	int		 handoff_error;
 	int		 handoff_delay;
 
