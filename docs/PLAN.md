@@ -668,18 +668,28 @@ The specification includes:
 - a serialized `D_FIRMWARE → D_EFI_ACTIVE → D_QUIESCING →
   D_EFI_QUIESCED → D_GPU_ATTACHING → D_GPU_ACTIVE` state machine, with
   pre-touch restoration and a separate post-touch `D_RECOVERY` state;
-- a strict quiescence contract that includes surviving userspace GEM mappings,
-  which the current unload semantics do not prove are gone;
+- a strict quiescence contract that distinguishes dangerous firmware/BAR
+  mappings from surviving GEM mappings, which are detached system RAM and may
+  outlive the driver after their isolation is proven;
 - an optional, versioned 32-byte `este_bootgpu_v1` loader metadata item for PCI
   identity, inherited refresh, and the firmware-local GOP mode;
+- an exact-GOP-handle `EFI_PCI_IO_PROTOCOL.GetLocation` producer rule and
+  independent loader/kernel framebuffer containment checks against the selected
+  function's memory BARs;
 - `GPU_ACTIVE`, `KEEP_EFI`, and `RECOVERY` early-rc results, with greetd allowed
   only after a verified native device or restored efidrm;
-- fifteen fake-driver bhyve scenarios covering the happy path, open fds, stale
-  mappings, console ownership, missing/mismatched/malformed metadata, pre- and
-  post-touch failure, races, refresh metadata, teardown, and login.
+- an explicit distinction between GOP's inherited-framebuffer limits and native
+  hardware mode discovery: the physical Lenovo's 1280x1024 GOP ceiling does not
+  prevent a future native driver from selecting 4K;
+- eighteen fake-driver bhyve scenarios covering the happy path, open fds,
+  detached mappings, console ownership, missing/mismatched/malformed metadata,
+  exact-handle PCI absence, invalid BAR ranges, pre- and post-touch failure,
+  races, refresh metadata, GOP-independent modes, teardown, and login.
 
-**Verification status.** Documentation review only. No producer, consumer,
-ownership implementation, `test/gpufixture`, or bhyve run exists yet. GH-04
-(stale mappings), GH-09 (post-touch failure), and GH-10 (concurrent requests)
-are explicit release blockers. No host files, modules, boot environments, or
-boot configuration changed for this specification.
+**Verification status.** Documentation review only; revised 2026-12-05 after
+reviewing the actual GEM mapping implementation and physical Lenovo GOP results.
+No producer, consumer, ownership implementation, `test/gpufixture`, or bhyve run
+exists yet. GH-04 (detached-mapping isolation), GH-09 (post-touch failure),
+GH-10 (concurrent requests), and GH-17 (BAR containment) are explicit release
+blockers. No host files, modules, boot environments, or boot configuration
+changed for this specification.

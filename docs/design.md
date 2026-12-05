@@ -79,11 +79,15 @@ core (`gone_in(16)` upstream).
   the largest GOP mode up to 5K before `ExitBootServices`; efidrm inherits
   that mode and does not pretend to change real display timings afterward.
 - **Native GPU hand-off (specified, not implemented).** A supported native
-  driver takes over once before greetd, after efidrm clients, mappings, console
-  writers and the framebuffer mapping are quiescent. No live πWM driver swap is
-  planned. The ownership state machine, optional boot-GPU loader metadata and
-  fake-driver bhyve acceptance scenarios are in
-  [gpu-handoff.md](gpu-handoff.md). No current boot behavior changes.
+  driver takes over once before greetd, after efidrm clients, driver-owned
+  allocations, console writers and the firmware-framebuffer mapping are
+  quiescent. A surviving GEM mapping is detached system RAM, not a scanout
+  mapping, and may remain after its isolation is proven. Exact GOP-handle PCI
+  identity and native BAR containment are required before GPU touch. GOP's mode
+  list limits only efidrm's inherited framebuffer; it does not cap native mode
+  discovery. No live πWM driver swap is planned. The ownership state machine,
+  optional boot-GPU loader metadata and fake-driver bhyve acceptance scenarios
+  are in [gpu-handoff.md](gpu-handoff.md). No current boot behavior changes.
 - **Immediate flip completion.** No vblank interrupt exists; flips
   complete in the ioctl path, events are queued (see
   [flip-events.md](flip-events.md)).

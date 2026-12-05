@@ -1,6 +1,7 @@
 # Native GPU hand-off specification
 
-Status: **specified, not implemented** (2026-11-29). This is a design contract
+Status: **specified, not implemented** (2026-11-29; revised 2026-12-05). This is
+a design contract
 for a future step. It does not describe a working hand-off and authorizes no
 host boot-configuration change.
 
@@ -74,7 +75,7 @@ this state.
 | `D_EFI_ACTIVE` | Hand-off requested | `D_QUIESCING` |
 | `D_QUIESCING` | All HOWN-3 checks pass; framebuffer unmapped; new opens refused | `D_EFI_QUIESCED` |
 | `D_QUIESCING` | A client or console owner remains, or quiescence fails | `D_EFI_ACTIVE` |
-| `D_EFI_QUIESCED` | Metadata and device identity pass HOWN-4 | `D_GPU_ATTACHING` |
+| `D_EFI_QUIESCED` | Metadata, exact device identity, and BAR containment pass HOWN-4/HOWN-6 | `D_GPU_ATTACHING` |
 | `D_EFI_QUIESCED` | No supported device, or a pre-touch operation fails and efidrm is restored | `D_EFI_ACTIVE` |
 | `D_GPU_ATTACHING` | Native modeset and KMS self-test pass; card0 published | `D_GPU_ACTIVE` |
 | `D_GPU_ATTACHING` | Any operation after the point of no return fails | `D_RECOVERY` |
@@ -85,7 +86,7 @@ concurrent requests MUST NOT attach two drivers or destroy shared state. A
 second request receives `EBUSY` or `EALREADY`; it does not queue an unbounded
 second attach.
 
-### HOWN-3: quiescence is stronger than module unload
+### HOWN-3: quiescence separates clients from display ownership
 
 Before entering `D_EFI_QUIESCED`, the implementation MUST prove all of the
 following:
@@ -94,22 +95,25 @@ following:
   or PAGE_FLIP;
 - VT/efifb or any other console framebuffer writer is quiescent;
 - efidrm `open_count` and `prime_count` are zero and no DRM master exists;
-- no current framebuffer, pending flip, event producer, or GEM allocation
-  remains;
-- every VM object returned through `d_mmap_single` has no surviving userspace
-  mapping;
-- new cdev opens and new scanout requests are refused before the checks begin;
-- efidrm's `fb_va` mapping has been removed.
+- no current framebuffer, pending flip, event producer, or driver-owned GEM
+  allocation remains;
+- new cdev opens, new mappings, and new scanout requests are refused before the
+  checks begin;
+- efidrm's `fb_va` firmware-framebuffer mapping has been removed.
 
-The existing efidrm unload contract intentionally tolerates live GEM mappings.
-That is sufficient for the current module lifetime tests but **not sufficient
-for native GPU ownership transfer**. Version 1 therefore needs explicit mapping
-lifetime accounting or an equivalent proof. `open_count == 0`,
-`hw.efidrm_buf_bytes == 0`, and process exit checks are useful observations, but
-none alone proves that a stale mapping cannot write after GPU takeover.
+A userspace GEM mapping is not a firmware-framebuffer mapping. efidrm's
+`d_mmap_single` exposes only a buffer's system-RAM VM object; it never exposes
+`fb_va` or a PCI BAR. After the cdev is withdrawn and all driver-owned references
+are dropped, a surviving userspace mapping is detached anonymous memory. It
+cannot issue an ioctl, invoke module code, or write the firmware framebuffer.
+Such a mapping MAY survive quiescence and native GPU takeover without new
+mapping-lifetime accounting. The implementation MUST NOT weaken the zero-open,
+zero-PRIME, zero-driver-allocation, or `fb_va` removal requirements.
 
-Until this accounting exists, the hand-off MUST NOT be marked implemented on
-real hardware.
+The existing GEM tests already establish that mappings can outlive fds and
+module unload as ordinary memory. GH-04 must additionally prove their isolation
+from native scanout. Until that isolation and every other HOWN-3 check pass, the
+hand-off MUST NOT be marked implemented on real hardware.
 
 ### HOWN-4: device association and the point of no return
 
@@ -144,6 +148,32 @@ After the point of no return:
   logs, serial console, or an explicitly native recovery display path.
 
 There is no `D_GPU_ACTIVE → D_EFI_ACTIVE` transition in version 1.
+
+### HOWN-6: framebuffer and PCI BAR validation
+
+Boot-GPU identity alone does not prove ownership of the framebuffer memory.
+Before the point of no return, both the loader producer and the native consumer
+MUST validate the framebuffer range against the selected PCI function:
+
+- `efi_fb.fb_addr` and `fb_size` are nonzero and their half-open range
+  `[fb_addr, fb_addr + fb_size)` is computed without overflow;
+- the complete range is contained in one enabled memory BAR of the exact
+  HMETA-selected function, not merely overlaps it;
+- an I/O BAR, expansion-ROM BAR, another PCI function, or a vendor-ID match is
+  not accepted;
+- a firmware framebuffer in system memory or outside the selected function's
+  memory BARs is unsupported in version 1 and produces `KEEP_EFI`;
+- the kernel consumer repeats the check using FreeBSD's native PCI device and
+  resource view rather than trusting the loader's conclusion.
+
+The loader MAY use read-only `EFI_PCI_IO_PROTOCOL.GetBarAttributes` for its
+check. This adds no field to HMETA and does not authorize a mode change. BAR
+validation supplements, rather than replaces, exact device association.
+
+`fb_va` and every other CPU mapping of the firmware framebuffer MUST be removed
+before the native driver can program or reallocate the containing BAR. A native
+driver MUST NOT write through the inherited CPU framebuffer mapping under any
+failure path. After native takeover, only the native driver owns that BAR.
 
 ## 3. Loader metadata ABI
 
@@ -256,6 +286,65 @@ Software MUST NOT invent refresh from resolution, flip rate, or the nominal
 60 Hz currently used in `efidrm_kms_init()`. A high refresh becomes selectable
 only after a native driver can program real display timings.
 
+### HMETA-5: exact GOP-to-PCI producer algorithm
+
+The producer MUST use the same GOP handle whose selected mode and framebuffer
+were used to construct `efi_fb`. In the FreeBSD EFI loader this is the cached
+`gop_handle`, not an arbitrary handle returned by a later `LocateHandle` search.
+
+For version 1, setting `F_PCI_ID` requires this exact sequence:
+
+1. Open `EFI_PCI_IO_PROTOCOL` on that `gop_handle` with the existing
+   `pciio_guid`. A protocol-open failure leaves `F_PCI_ID` clear.
+2. Call that protocol instance's `GetLocation()` and obtain segment, bus,
+   device, and function from the same instance.
+3. Check that segment fits `uint16_t`, bus fits `uint8_t`, device is at most 31,
+   and function is at most 7. Any other value is malformed and leaves
+   `F_PCI_ID` clear.
+4. Perform the read-only framebuffer/BAR containment check required by HOWN-6.
+   A failure prohibits takeover but does not invalidate an otherwise exact PCI
+   location.
+5. Store the location after steps 1–3 pass, zero every unused field and reserved
+   byte, and attach the metadata without `MODINFOMD_NOCOPY`.
+
+A failed BAR check does not change the meaning of an otherwise valid PCI
+location, but it MUST prevent native takeover and result in `KEEP_EFI`. The
+producer MAY still publish the identity for diagnostics with a clear hand-off
+reason; consumers MUST NOT treat publication as authorization.
+
+Version 1 MUST NOT search other GOP handles, select the first PCI display
+function, compare only vendor/device IDs, or infer a parent PCI device by walking
+an unspecified device path. If firmware exposes GOP and PCI I/O on different
+handles, the item remains without `F_PCI_ID` and the boot stays on efidrm. A
+future version may define and test a deterministic device-path traversal rule.
+This conservative fallback is intentional: unsupported topology is preferable
+to touching the wrong GPU.
+
+The kernel consumer maps segment/bus/device/function to the exact native
+FreeBSD PCI function and repeats HOWN-6 before `D_GPU_ATTACHING` can touch the
+hardware. It MUST reject a missing function, a different firmware identity, or
+a changed BAR layout before the point of no return.
+
+### HMETA-6: GOP capability is not native GPU capability
+
+HMETA describes the inherited firmware framebuffer and its identifying facts;
+it is not a display-mode database. The GOP mode index, current width/height in
+`efi_fb`, nominal efidrm refresh, and any mode list used by the loader MUST NOT
+cap or filter the native driver's hardware mode discovery.
+
+After successful ownership transfer, a native driver obtains usable modes from
+its actual display engine, connector, link training, and display discovery. It
+MUST validate each mode against the native hardware rather than interpreting
+`gop_mode` as a KMS identifier or treating firmware's largest GOP mode as the
+panel's maximum.
+
+For example, a host whose firmware advertises only 640x480, 800x600, 1024x768,
+and 1280x1024 remains limited to 1280x1024 while efidrm owns scanout. That fact
+MUST NOT prevent a native driver from selecting 3840x2160 after takeover when
+the GPU, link, and display support it. Conversely, the existence of a native
+mode list does not authorize hand-off without valid identity, BAR containment,
+and quiescence.
+
 ## 4. Early-rc protocol
 
 ### HRC-1: placement
@@ -273,11 +362,12 @@ A native `gpu-handoff` step MUST perform, in order:
 1. Serialize the request and record `handoff begin`.
 2. Refuse new efidrm opens and stop the bootscreen and every efidrm client.
 3. Prove HOWN-3 quiescence, withdraw efidrm's cdev, and unmap the framebuffer.
-4. Validate HMETA and the selected PCI function.
-5. Record `gpu touch` immediately before the point of no return.
-6. Attach the native driver, perform its KMS self-test, and publish card0.
-7. Run open/version/resources and a small real scanout/flip test.
-8. Record `gpu ready` and only then start greetd.
+4. Validate HMETA and the exact HMETA-5 PCI function.
+5. Repeat HOWN-6 framebuffer/BAR validation through native FreeBSD PCI state.
+6. Record `gpu touch` immediately before the point of no return.
+7. Attach the native driver, perform its KMS self-test, and publish card0.
+8. Run open/version/resources and a small real scanout/flip test.
+9. Record `gpu ready` and only then start greetd.
 
 The procedure and every retry MUST be bounded. A missing GPU, unsupported PCI
 identity, or explicit administrator choice produces `KEEP_EFI`; the current
@@ -333,6 +423,8 @@ ownership, metadata, failure, and userspace ordering in a UEFI bhyve guest.
 The fixture:
 
 - accepts a mock PCI identity and compares it with HMETA;
+- models exact-handle PCI I/O absence and configurable memory-BAR containment,
+  including outside, straddling, and overflowing framebuffer ranges;
 - records read-only probe, quiescence checks, point of no return, cdev
   publication, close, and unload;
 - can fail before or after the simulated point of no return;
@@ -357,7 +449,7 @@ violation.
 | GH-01 | No native fixture loaded | Current efidrm/bootscreen/πWM boot is unchanged. |
 | GH-02 | Successful transition | Exact event order; bootscreen and old cdev are gone; one native card0; fixture frame is visible; πWM starts only after `gpu ready`. |
 | GH-03 | An efidrm cdev is open | No touch or unmap; request is busy and efidrm still works. Closing permits a later successful retry. |
-| GH-04 | A GEM mapping survives after its fds close | Quiescence refuses despite zero open/PRIME counts; no GPU touch. This is the mandatory stale-mapping regression. |
+| GH-04 | A GEM mapping survives after its fds close | Quiescence refuses if any open/PRIME/driver reference remains; otherwise the detached mapping MAY survive. After takeover it stays readable/writable as RAM, writes do not change native or EFI scanout, and no efidrm module code runs. This is the mandatory mapping-isolation regression. |
 | GH-05 | Bootscreen or console writer remains active | Hand-off refuses before unmapping or touching hardware; no frame corruption. |
 | GH-06 | HMETA is absent | `KEEP_EFI`, no native attach, ordinary πWM on efidrm. |
 | GH-07 | PCI identity does not match the fixture | No attach, no touch, `KEEP_EFI`; no first-device fallback. |
@@ -369,8 +461,12 @@ violation.
 | GH-13 | Refresh flag with zero, unknown flags, bad magic/version/size, bad device/function, or nonzero reserved bytes | Item is rejected atomically; `KEEP_EFI`, no attach. Each malformed case is a subtest. |
 | GH-14 | Shutdown or reboot after GH-02 and again after GH-09 | No stale ownership survives, no assertion/panic, and the next boot begins in `D_FIRMWARE`. |
 | GH-15 | GH-02 followed by normal logout/login | Native card0 permissions and the existing no-VT session path work; no seatd/Linux compatibility dependency appears. |
+| GH-16 | The exact GOP handle has no PCI I/O protocol | `F_PCI_ID` is absent, no other GPU is selected, no attach or touch occurs, and the result is `KEEP_EFI`. |
+| GH-17 | Framebuffer outside a memory BAR, straddling BARs, overflowing its range calculation, or assigned to another function | Producer and consumer reject the applicable cases before touch; `KEEP_EFI` after verified efidrm restoration, with no native BAR mapping or programming. Each case is a subtest. |
+| GH-18 | Fixture GOP modes stop below a distinct native test mode | The native fixture is not clamped by GOP's list or mode index. It discovers its test mode independently; no claim about physical 4K support is made. |
 
-GH-04, GH-09, and GH-10 are release blockers even if all visual scenarios pass.
+GH-04, GH-09, GH-10, and GH-17 are release blockers even if all visual scenarios
+pass.
 GH-12 does not assert a real 120 Hz display; real high-refresh verification
 belongs to each future hardware driver.
 
@@ -380,15 +476,16 @@ Where applicable, every scenario checks:
 
 - event ordering from HRC-3;
 - exact kldstat and `/dev/dri/card*` ownership at each stage;
-- no efidrm opens, PRIME descriptors, GEM allocations, or mappings after native
-  takeover;
+- no efidrm opens, PRIME descriptors, driver-owned GEM allocations, or new
+  mappings after native takeover; a GH-04 detached mapping may survive only as
+  system RAM and MUST NOT alias the EFI framebuffer or a PCI BAR;
 - no vendor GPU or `allow_with_gpu` override in the fixture;
 - no Linux, Linux64, LinuxKPI, drm2, or drm-kmod module;
 - clean client, module, and VM teardown;
 - VNC pixels for the bootscreen, fixture marker, and πWM stages;
 - no new file in `/var/crash`.
 
-All GH-01 through GH-15 MUST pass before any host hand-off installation is
+All GH-01 through GH-18 MUST pass before any host hand-off installation is
 proposed. A real host additionally requires its own temporary boot environment,
 a verified stock UEFI/GENERIC recovery choice, and an explicit owner-approved
 reboot.
@@ -396,12 +493,16 @@ reboot.
 ## 7. Implementation sequence
 
 1. Add HMETA producer/consumer layout tests and malformed-input fixtures.
-2. Add efidrm open/mapping lifetime accounting and prove GH-03/GH-04.
-3. Add the serialized ownership state machine and pre-touch restoration.
-4. Add `test/gpufixture` and all negative bhyve scenarios.
-5. Add successful fixture KMS presentation and the πWM/greetd scenarios.
-6. Implement one real native PCI driver and repeat the suite on its temporary
-   host BE before enabling high refresh or additional outputs.
+2. Implement the exact-handle HMETA-5 PCI producer and HOWN-6 BAR validation;
+   prove GH-16/GH-17 without touching hardware.
+3. Add efidrm client quiescence and detached-GEM isolation; prove GH-03/GH-04
+   without introducing userspace mapping-lifetime accounting.
+4. Add the serialized ownership state machine and pre-touch restoration.
+5. Add `test/gpufixture` and all negative bhyve scenarios.
+6. Add successful fixture KMS presentation and the πWM/greetd scenarios.
+7. Implement one real native PCI driver, prove GOP-independent native mode
+   discovery, and repeat the suite on its temporary host BE before enabling
+   high refresh or additional outputs.
 
 No step is complete from a successful happy-path boot alone: its corresponding
 negative scenarios, documentation, and clean teardown are part of the same
