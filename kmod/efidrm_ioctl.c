@@ -60,9 +60,15 @@
 
 #include "efidrm.h"
 
+#ifndef EFIDRM_NAME
 #define	EFIDRM_NAME	"efidrm"
+#endif
+#ifndef EFIDRM_DATE
 #define	EFIDRM_DATE	"20261126"
+#endif
+#ifndef EFIDRM_DESC
 #define	EFIDRM_DESC	"EFI framebuffer KMS driver"
+#endif
 
 /* Copy a string to a userspace buffer, DRM-style (see drm_copy_field):
  * at most *len bytes, no NUL added unless it fits; *len is always set

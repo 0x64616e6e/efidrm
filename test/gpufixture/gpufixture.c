@@ -4,26 +4,94 @@
 #include <sys/module.h>
 #include <sys/kernel.h>
 #include <sys/systm.h>
+#include <sys/malloc.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
+#include <sys/conf.h>
 #include <sys/sysctl.h>
 #include <vm/vm.h>
 #include <vm/pmap.h>
 
-#include "../../kmod/efidrm_handoff.h"
+#include "efidrm.h"
 
 static struct sysctl_ctx_list gpufixture_sysctl;
-static void *gpufixture_fbva;
-static uint64_t gpufixture_fbsize;
+static struct efidrm_softc fixture;
 static int gpufixture_fail_before;
 static int gpufixture_fail_after;
 static int gpufixture_touched;
 static int gpufixture_attaches;
 
+static void
+gpufixture_open_release(struct efidrm_softc *sc)
+{
+
+	mtx_lock(&sc->lock);
+	sc->open_count--;
+	mtx_unlock(&sc->lock);
+}
+
+static void
+gpufixture_file_dtor(void *data)
+{
+	struct efidrm_file *ef = data;
+	struct efidrm_softc *sc = ef->sc;
+
+	efidrm_auth_close(sc, ef);
+	efidrm_event_file_close(sc, ef);
+	efidrm_kms_file_close(sc, ef);
+	efidrm_gem_file_close(sc, ef);
+	free(ef, M_DEVBUF);
+	gpufixture_open_release(sc);
+}
+
+static int
+gpufixture_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
+{
+	struct efidrm_softc *sc = dev->si_drv1;
+	struct efidrm_file *ef;
+	int error;
+
+	ef = malloc(sizeof(*ef), M_DEVBUF, M_WAITOK | M_ZERO);
+	ef->sc = sc;
+	LIST_INIT(&ef->handles);
+	ef->next_handle = 1;
+	TAILQ_INIT(&ef->events);
+	mtx_lock(&sc->lock);
+	if (sc->unload_pending) {
+		mtx_unlock(&sc->lock);
+		free(ef, M_DEVBUF);
+		return (EBUSY);
+	}
+	sc->open_count++;
+	mtx_unlock(&sc->lock);
+	efidrm_auth_open(sc, ef, td);
+	error = devfs_set_cdevpriv(ef, gpufixture_file_dtor);
+	if (error != 0) {
+		efidrm_auth_close(sc, ef);
+		free(ef, M_DEVBUF);
+		gpufixture_open_release(sc);
+	}
+	return (error);
+}
+
+static struct cdevsw gpufixture_cdevsw = {
+	.d_version = D_VERSION_04,
+	.d_open = gpufixture_open,
+	.d_read = efidrm_event_read,
+	.d_ioctl = efidrm_ioctl,
+	.d_poll = efidrm_event_poll,
+	.d_mmap_single = efidrm_gem_mmap_single,
+	.d_name = "gpufixture",
+};
+
 static int
 gpufixture_attach(void *arg, const struct efidrm_handoff_fb *fb, bool *touched)
 {
+	struct efidrm_softc *sc = &fixture;
 	uint32_t *pixels;
 	uint64_t row_bytes;
 	uint32_t x, y;
+	int error;
 
 	(void)arg;
 	gpufixture_attaches++;
@@ -35,22 +103,45 @@ gpufixture_attach(void *arg, const struct efidrm_handoff_fb *fb, bool *touched)
 	row_bytes = (uint64_t)fb->stride * sizeof(*pixels);
 	if (row_bytes > fb->size || fb->height > fb->size / row_bytes)
 		return (EINVAL);
+	memset(sc, 0, sizeof(*sc));
+	mtx_init(&sc->lock, "gpufixture", NULL, MTX_DEF);
+	mtx_init(&sc->gem_lock, "gpufixture gem", NULL, MTX_DEF);
+	sc->locks_initialized = true;
+	LIST_INIT(&sc->fbs);
+	LIST_INIT(&sc->files);
+	sc->next_fb_id = 100;
+	sc->gem_bytes_max = ptoa((uint64_t)physmem) / 4;
+	sc->fb.addr = fb->addr;
+	sc->fb.size = fb->size;
+	sc->fb.width = fb->width;
+	sc->fb.height = fb->height;
+	sc->fb.stride = fb->stride;
+	sc->fb.mask_red = 0x00ff0000;
+	sc->fb.mask_green = 0x0000ff00;
+	sc->fb.mask_blue = 0x000000ff;
+	sc->fb.mask_reserved = 0xff000000;
+	sc->fb_valid = true;
 	*touched = true;
 	gpufixture_touched = 1;
-	gpufixture_fbva = pmap_mapdev_attr(fb->addr, fb->size,
+	sc->fb_va = pmap_mapdev_attr(sc->fb.addr, sc->fb.size,
 	    VM_MEMATTR_WRITE_COMBINING);
-	if (gpufixture_fbva == NULL)
+	if (sc->fb_va == NULL)
 		return (ENOMEM);
-	gpufixture_fbsize = fb->size;
-	pixels = gpufixture_fbva;
-	for (y = 0; y < fb->height; y++) {
-		for (x = 0; x < fb->width; x++) {
-			pixels[(uint64_t)y * fb->stride + x] =
+	pixels = sc->fb_va;
+	for (y = 0; y < sc->fb.height; y++) {
+		for (x = 0; x < sc->fb.width; x++) {
+			pixels[(uint64_t)y * sc->fb.stride + x] =
 			    (((x / 64) + (y / 64)) & 1) ? 0x006040ff : 0x00ff8000;
 		}
 	}
 	if (gpufixture_fail_after)
 		return (ENXIO);
+	efidrm_kms_init(sc);
+	error = make_dev_p(MAKEDEV_WAITOK | MAKEDEV_CHECKNAME, &sc->dev,
+	    &gpufixture_cdevsw, 0, UID_ROOT, GID_VIDEO, 0660, "dri/card0");
+	if (error != 0)
+		return (error);
+	sc->dev->si_drv1 = sc;
 	return (0);
 }
 
@@ -97,9 +188,26 @@ gpufixture_load(void)
 static int
 gpufixture_unload(void)
 {
+	struct efidrm_softc *sc = &fixture;
 
-	if (gpufixture_fbva != NULL)
+	if (sc->dev == NULL && sc->fb_va != NULL)
 		return (EBUSY);
+	if (sc->locks_initialized &&
+	    (sc->open_count != 0 || sc->prime_count != 0 || sc->gem_bytes != 0))
+		return (EBUSY);
+	if (sc->dev != NULL) {
+		destroy_dev(sc->dev);
+		sc->dev = NULL;
+	}
+	if (sc->fb_va != NULL) {
+		pmap_unmapdev(sc->fb_va, sc->fb.size);
+		sc->fb_va = NULL;
+	}
+	if (sc->locks_initialized) {
+		mtx_destroy(&sc->gem_lock);
+		mtx_destroy(&sc->lock);
+		sc->locks_initialized = false;
+	}
 	sysctl_ctx_free(&gpufixture_sysctl);
 	return (0);
 }

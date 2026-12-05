@@ -28,7 +28,7 @@ bring-up; only ttyv0 is reserved for the graphical session.
 | 3 | PAGE_FLIP + events + poll → animation; ownership/panic/event-lifetime fixes | **done** 2026-11-26 | `27a65dc`, `ccf37a7` |
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | `5af5404` |
 | 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
-| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **guest failure paths done** 2026-12-05; native GPU_ACTIVE pending | [gpu-handoff.md](gpu-handoff.md) |
+| 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **guest GPU_ACTIVE done** 2026-12-05; real hardware pending | [gpu-handoff.md](gpu-handoff.md) |
 
 ## Step 0 — done
 
@@ -657,14 +657,15 @@ boot, and an authenticated πWM session owns exactly two 1920x1080 buffers
 (16,588,800 bytes). kldstat contains no amdgpu or Linux compatibility module,
 and `/var/crash` still contains no new dump.
 
-## Step 6 — guest ownership and early-rc failure paths implemented
+## Step 6 — guest native KMS and GPU_ACTIVE boot implemented
 
 [gpu-handoff.md](gpu-handoff.md) is the formal contract for a future
 efidrm → native FreeBSD GPU ownership transition. The metadata producer,
-strict consumer, read-only BAR discovery, guest ownership core, and early-`rc`
-`KEEP_EFI`/`RECOVERY` paths below are implemented. A verified native KMS
-`GPU_ACTIVE` transition is not. The target remains a single pre-greeter ownership
-transfer, not a live πWM session migration.
+strict consumer, read-only BAR discovery, guest ownership core, native fixture
+KMS publication, and early-`rc` `KEEP_EFI`/`RECOVERY`/`GPU_ACTIVE` paths below
+are implemented. A real hardware driver and physical transition are not. The
+target remains a single pre-greeter ownership transfer, not a live πWM session
+migration.
 
 The specification includes:
 
@@ -788,9 +789,38 @@ Fixture SHA-256 remains
 Static `gpu-handoffctl` SHA-256:
 `6b0602350fcfb3d5c3ea544a610d78262a07c1e942216636f8db99bd4ea80560`.
 
-**Remaining GPU_ACTIVE work.** The fixture has no native KMS card0, so the
-service correctly refuses to emit `gpu_ready`. Native KMS publication, πWM on a
-native fixture, a successful `GPU_ACTIVE` HRC boot, a real native driver, and
-GH-02/GH-05/GH-12 through GH-15/GH-18 remain open. Full GH-16/GH-17 ownership
-variants are also pending. No host files, loaded host module, boot environment
-or boot configuration was changed.
+**Native fixture KMS and GPU_ACTIVE — verified 2026-12-05.**
+`test/gpufixture` now links a separate symbol-prefixed instance of the native
+KMS/auth/GEM/event implementation. It reports DRM driver `gpufixture`, has an
+independent softc and cdev, and publishes `/dev/dri/card0` only after successful
+touch. Pre-touch publishes nothing; post-touch still has no card0. Successful
+fixture unload requires zero opens/PRIME/GEM bytes before cdev/framebuffer
+teardown.
+
+`test/efidrm-fixture-probe` opens native card0, checks its driver identity,
+creates two PRIME-backed dumb buffers, scans out red with SETCRTC, flips to blue
+with PAGE_FLIP, consumes the flip event, and verifies three real `/dev/mem`
+pixels at each color. The HRC service runs this probe before `gpu_ready`.
+
+The full `BOOTSCREEN_HRC_CASE=success` run passes GH-02:
+`handoff_begin,efi_quiesced,gpu_touch,gpu_ready,greetd_start`, result
+`GPU_ACTIVE`, one attach, one native card0, bootscreen absent, and an actual
+clean πWM greeter. The complete existing loader/menu, resolution/recovery,
+early-`rc`, metadata and hand-off suite remains enabled. The greeter capture was
+visually reviewed.
+
+Regression runs after native publication also pass: GH-03 now has 11 checks
+including native card0 name/resources, GH-04 retains all 17 detached-RAM/pixel
+isolation checks, and GH-09 retains all 6 terminal recovery/no-card0 checks.
+Final efidrm SHA-256:
+`940dc6ec30daa2d2852356912a00f12dc4c4dbb3d9cc1c6e83f5d79bb81ff0f0`.
+Native fixture SHA-256:
+`680f88774d89275dd84fc1e0fa693b95797428d28485e1dc6c008c6902eaabf1`.
+Probe SHA-256:
+`8e5b6cd9ff574f38a205dd8a00178b7f42ad401a1eb988cf6503c795047232db`.
+
+**Remaining real-hardware work.** No physical GPU driver, register-level
+modesetting, hardware vblank, or host hand-off exists. GH-05, GH-12 through
+GH-15, GH-18, and full GH-16/GH-17 ownership variants remain open. The verified
+GPU_ACTIVE result applies to the native bhyve fixture only. No host files,
+loaded host module, boot environment or boot configuration was changed.

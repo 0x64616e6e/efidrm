@@ -1,10 +1,10 @@
 # Native GPU hand-off specification
 
-Status: **guest ownership core and early-rc failure paths implemented;
-GPU_ACTIVE production hand-off pending** (originally specified 2026-11-29;
+Status: **guest ownership core and GPU_ACTIVE early-rc boot implemented;
+production native-hardware hand-off pending** (originally specified 2026-11-29;
 revised 2026-12-05). This is a design contract for a future production ownership
-transition with a verified native KMS driver. It authorizes no host
-boot-configuration change.
+transition with real GPU hardware. It authorizes no host boot-configuration
+change.
 
 The keywords MUST, MUST NOT, SHOULD, and MAY are normative. Requirements use
 HOWN (ownership), HMETA (loader metadata), HRC (early userspace), and HTEST
@@ -534,11 +534,17 @@ pre-touch `KEEP_EFI` boots with normal πWM, plus a post-touch `RECOVERY` boot
 with no greetd/πWM and no efidrm restoration. The recovery frame was reviewed.
 A root-only quiescing delay used by GH-11 defaults to zero.
 
-Native KMS cdev publication, πWM on the fixture, and a `GPU_ACTIVE` boot remain
-open. The current fixture cannot emit `gpu_ready` because it has no native KMS
-card0. GH-02, GH-05, GH-12 through GH-15, GH-18, and the full metadata ownership
-variants of GH-16/GH-17 remain incomplete. No production host hand-off is
-authorized.
+Native KMS cdev publication and πWM on the fixture are now implemented. A
+separately linked, symbol-prefixed `gpufixture` KMS instance publishes card0 only
+after successful touch. The native probe verifies its driver identity, PRIME dumb
+buffers, SETCRTC red, PAGE_FLIP blue, a flip event, and three real pixels at each
+stage. GH-02 and a full HRC1 `GPU_ACTIVE` boot pass with the exact event order and
+a clean πWM greeter. GH-03 (11 checks), GH-04 (17 checks), and GH-09 (6 checks)
+pass again after native publication.
+
+A real hardware driver and physical host hand-off remain open. GH-05, GH-12
+through GH-15, GH-18, and the full metadata ownership variants of GH-16/GH-17
+remain incomplete. No production host hand-off is authorized.
 
 ### HTEST-3: common assertions
 

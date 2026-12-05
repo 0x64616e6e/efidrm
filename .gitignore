@@ -19,6 +19,7 @@ test/efidrm-authtest
 test/efidrm-faulttest
 test/efidrm-bootgpu-test
 test/efidrm-handoff-test
+test/efidrm-fixture-probe
 kmod/bus_if.h
 kmod/device_if.h
 kmod/pci_if.h
@@ -26,6 +27,9 @@ test/card0fixture/machine
 test/gpufixture/machine
 test/gpufixture/x86
 test/gpufixture/i386
+test/gpufixture/bus_if.h
+test/gpufixture/device_if.h
+test/gpufixture/pci_if.h
 test/card0fixture/x86
 test/card0fixture/i386
 kmod/machine

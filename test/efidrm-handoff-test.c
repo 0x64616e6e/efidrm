@@ -136,8 +136,17 @@ test_open(void)
 	CHECK(get_int("hw.gpufixture_touched", &touched) == 0 && touched == 1,
 	    "fixture recorded native touch");
 	errno = 0;
-	CHECK(open("/dev/dri/card0", O_RDWR | O_CLOEXEC) < 0,
-	    "efidrm card0 stays withdrawn");
+	fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0, "native fixture card0 is published");
+	if (fd >= 0) {
+		drmVersionPtr version = drmGetVersion(fd);
+		CHECK(version != NULL && strcmp(version->name, "gpufixture") == 0,
+		    "card0 belongs to gpufixture, not efidrm");
+		if (version != NULL)
+			drmFreeVersion(version);
+		check_resources(fd);
+		close(fd);
+	}
 }
 
 static void
