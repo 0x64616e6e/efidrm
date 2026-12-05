@@ -91,10 +91,10 @@ core (`gone_in(16)` upstream).
   are in [gpu-handoff.md](gpu-handoff.md). The current implementation provides
   read-only PCI/BAR discovery, a serialized guest ownership core with pre/post-
   touch handling, and early-`rc` HRC1 `KEEP_EFI`/`RECOVERY`/`GPU_ACTIVE`
-  integration through a native-KMS `test/gpufixture`; it has no physical hardware
-  hand-off. A disabled-by-default `driver/bhyvefb` newbus PCI skeleton builds with
-  exact device identity and BAR lifetime, but does not yet attach or modeset. No
-  current host boot behavior changes.
+  integration through a native-KMS `test/gpufixture`; `driver/bhyvefb` also
+  verifies controlled vgapci detach/reprobe, HMETA/BDF/BAR association, native
+  BAR mapping and PCI GPU_ACTIVE into πWM. Physical GPU hardware hand-off remains
+  open. No current host boot behavior changes.
 - **Immediate flip completion.** No vblank interrupt exists; flips
   complete in the ioctl path, events are queued (see
   [flip-events.md](flip-events.md)).

@@ -94,6 +94,7 @@ int
 main(int argc, char **argv)
 {
 	const char *path = argc > 1 ? argv[1] : "/dev/dri/card0";
+	const char *expected_driver = getenv("GPU_PROBE_DRIVER");
 	struct buffer b[2] = { 0 };
 	drmModeConnectorPtr conn = NULL;
 	drmModeResPtr res = NULL;
@@ -105,14 +106,16 @@ main(int argc, char **argv)
 	size_t len;
 	int fd = -1, memfd = -1, ret = 1;
 
+	if (expected_driver == NULL)
+		expected_driver = "gpufixture";
 	fd = open(path, O_RDWR | O_CLOEXEC);
 	if (fd < 0) {
 		perror(path);
 		goto out;
 	}
 	version = drmGetVersion(fd);
-	if (version == NULL || strcmp(version->name, "gpufixture") != 0) {
-		fprintf(stderr, "card0 is not gpufixture\n");
+	if (version == NULL || strcmp(version->name, expected_driver) != 0) {
+		fprintf(stderr, "card0 is not %s\n", expected_driver);
 		goto out;
 	}
 	drmFreeVersion(version);
@@ -179,7 +182,8 @@ main(int argc, char **argv)
 	if (check_pixels(memfd, base, conn->modes[0].hdisplay,
 	    conn->modes[0].vdisplay, real_stride, 0x000000ff) != 0)
 		goto out;
-	printf("gpufixture KMS: SETCRTC red, PAGE_FLIP blue, event and pixels: PASS\n");
+	printf("%s KMS: SETCRTC red, PAGE_FLIP blue, event and pixels: PASS\n",
+	    expected_driver);
 	ret = 0;
 out:
 	if (fd >= 0) {

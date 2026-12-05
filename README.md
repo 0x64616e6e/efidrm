@@ -197,7 +197,8 @@ test/efidrm-faulttest.c frees buffers while userspace faults on them
 test/modetest/       modetest, vendored from libdrm 2.4.134 (MIT)
 test/card0fixture/   name-only kmod for the safe EBUSY/cleanup test
 tools/lab-boot.sh    lab boot installer and backup-based rollback
-driver/bhyvefb/      disabled-by-default native bhyve PCI framebuffer skeleton
+driver/bhyvefb/      native bhyve PCI display driver with controlled vgapci
+                     detach/reprobe, BAR mapping and native KMS GPU_ACTIVE
 docs/                PLAN.md (living plan), design.md, gem-design.md,
                      flip-events.md, gpu-handoff.md (native hand-off contract
                      and guest ownership-core verification)

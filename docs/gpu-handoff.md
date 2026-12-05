@@ -1,9 +1,9 @@
 # Native GPU hand-off specification
 
-Status: **guest native KMS hand-off and lifecycle scenarios implemented;
-production native-hardware hand-off pending** (originally specified 2026-11-29;
-revised 2026-12-05). This is a design contract for a future production ownership
-transition with real GPU hardware. It authorizes no host boot-configuration
+Status: **native bhyve PCI reference hand-off and guest lifecycle implemented;
+physical GPU hardware hand-off pending** (originally specified 2026-11-29;
+revised 2026-12-05). This is a design contract for future production ownership
+transitions with physical GPU hardware. It authorizes no host boot-configuration
 change.
 
 The keywords MUST, MUST NOT, SHOULD, and MAY are normative. Requirements use
@@ -551,11 +551,19 @@ GPU_ACTIVE, and RECOVERY; GH-15 runs two sequential unprivileged πWM sessions o
 native card0 and reviews both captures. GH-13's malformed matrix remains covered
 by the 31 standalone checks.
 
-A real hardware driver and physical host hand-off remain open. The full metadata
-ownership variants of GH-16/GH-17 remain incomplete. A disabled-by-default native
-newbus `bhyvefb` PCI driver now builds with exact `fb5d:40fb` identity and BAR
-allocation/release, but has not attached or published KMS. No production host
-hand-off is authorized.
+The native `bhyvefb` newbus PCI driver now passes the same contract against the
+actual bhyve display function. It validates HMETA BDF and searches all memory
+BARs for framebuffer containment, detaches vgapci after efidrm quiescence,
+reprobes with native priority, allocates/maps the matching BAR, and publishes its
+own prefixed KMS/card0. Injected reprobe failure before touch restores generic
+vgapci and efidrm; post-touch failure stays in recovery with bhyvefb attached and
+no card0. PCI success and native 1600x900 modes pass the real probe, GPU_ACTIVE,
+πWM, unprivileged sessions, and fresh vgapci/efidrm reboots. The final full-menu
+suite passes with `bhyvefb_status=kms-ready` and one newbus attempt.
+
+Physical GPU register programming, real display timing/vblank, and host hand-off
+remain open. Full GH-16/GH-17 ownership variants are also pending. No production
+host hand-off is authorized.
 
 ### HTEST-3: common assertions
 

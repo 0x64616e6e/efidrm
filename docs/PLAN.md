@@ -29,6 +29,7 @@ bring-up; only ttyv0 is reserved for the graphical session.
 | 4 | πWM: `WLR_RENDERER=pixman` under seatd → desktop | **done** 2026-11-26 | `5af5404` |
 | 5 | boot integration: unload hardening, collision fixture, console hand-off, greetd | **done** 2026-11-26 on lab host | `2d3afd0`, `a9e36a4` + boot commit |
 | 6 | native GPU ownership hand-off: metadata, quiescence, fake-driver bhyve suite | **guest KMS/lifecycle done** 2026-12-05; full metadata ownership variants pending | [gpu-handoff.md](gpu-handoff.md) |
+| 7 | native bhyve PCI driver: controlled vgapci reprobe, BAR mapping, KMS/HRC matrix | **done in bhyve** 2026-12-05 | [gpu-handoff.md](gpu-handoff.md) |
 
 ## Step 0 — done
 
@@ -850,18 +851,49 @@ Final fixture SHA-256:
 Final stride-aware probe SHA-256:
 `806e78f859194e9369e666cdc90eca9c554cfac5a682bdbc4d0e71673bfc632c`.
 
-## Step 7 — started: native bhyve PCI display driver
+## Step 7 — native bhyve PCI display hand-off verified in bhyve
 
-`driver/bhyvefb` is the first non-fixture native newbus PCI driver. It matches
-exactly vendor `0xfb5d`, device `0x40fb`, returns `BUS_PROBE_DEFAULT` ahead of
-generic vgapci, and allocates/releases memory BAR 0 through native FreeBSD bus
-APIs. `hw.bhyvefb.enable=0` is the default, so loading cannot displace vgapci or
-touch the display. The initial driver performs no register writes, mapping, KMS
-publication or mode setting and has not been attached in a guest. It builds with
-SHA-256 `66dd3bbdb91f6e3bd7cd143af27cec346e018cfd0c29951393edf696ba1c3862`.
+`driver/bhyvefb` is the first non-fixture native newbus PCI display driver. It
+matches vendor `0xfb5d`, device `0x40fb`, and remains disabled by default through
+`hw.bhyvefb.enable=0`. Enabled only in the guest HRC boot, its hand-off callback:
 
-Next implementation work is controlled vgapci detach/reprobe, HMETA/BDF/BAR
-association at the established hand-off point, native framebuffer mapping and
-the same KMS/probe/HRC acceptance matrix. Full GH-16/GH-17 ownership variants and
-physical hardware remain open. No host files, loaded host module, boot environment
-or boot configuration was changed.
+1. Strictly parses HMETA and finds the exact segment/bus/device/function.
+2. Searches every PCI memory BAR for complete EFI framebuffer containment and
+   records the matching index; an initial BAR-0-only assumption correctly failed
+   before touch and was replaced by this indexed association.
+3. Holds the bus topology lock, detaches vgapci after efidrm quiescence, and
+   reprobes with `BUS_PROBE_DEFAULT` native priority.
+4. Restores generic vgapci on detach/reprobe/BAR failures before touch. The
+   `pci-reprobe` scenario forces native attach failure and proves one real
+   newbus attempt, zero touch, restored vgapci/efidrm, `KEEP_EFI`, and πWM.
+5. After successful newbus attach/resource recheck, records the point of no
+   return, maps the matching BAR write-combined, initializes its separately
+   prefixed native KMS/auth/GEM/event instance, and publishes `bhyvefb` card0.
+
+The native probe accepts `GPU_PROBE_DRIVER=bhyvefb` and passes PRIME dumb-buffer
+SETCRTC-red/PAGE_FLIP-blue, flip-event and real-pixel checks. PCI HRC cases pass:
+
+- `pci-reprobe`: actual post-detach/pre-touch rollback, restored vgapci/πWM;
+- `pci-after`: bhyvefb attached after touch, terminal `RECOVERY`, no card0 or
+  greetd/πWM, then a fresh ordinary boot;
+- `pci-success`: ordered GPU_ACTIVE, `bhyvefb0@pci0:0:29:0`, native πWM, two
+  unprivileged native sessions, and fresh vgapci/efidrm reboot;
+- `pci-modes`: native 1600x900 with firmware stride 1920, exact probe dimensions/
+  pixels, GPU_ACTIVE/πWM and fresh reboot.
+
+The final `pci-success` run includes the complete graphical menu,
+resolution/recovery, early-`rc`, metadata and profiling suite. It reports
+`bhyvefb_status=kms-ready`, one newbus attempt, and the real probe PASS. Greeter
+and session captures were reviewed. A prior full-suite wait timed out at the
+service boundary; extending the bounded diagnostic wait to 120 seconds produced
+a complete passing run without changing the driver.
+
+Final `bhyvefb.ko` SHA-256:
+`5b3c4f16432a5ee1574e46ebea263a03adc47a12b1819f0e128413c9e73b4eea`.
+Final driver-aware probe SHA-256:
+`9a2623e147d732794d84dd7dc16b457e04f2fa83edcb4a165c0683f71b5a88ed`.
+
+This verifies a native PCI reference driver on bhyve, not physical GPU register
+programming, hardware mode timing or vblank. Full GH-16/GH-17 ownership variants
+and physical hardware remain open. No host files, loaded host module, boot
+environment or boot configuration was changed.
